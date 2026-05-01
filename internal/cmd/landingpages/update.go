@@ -9,7 +9,7 @@ import (
 )
 
 func newUpdateCmd() *cobra.Command {
-	var name, description, customSummary, customButtonText string
+	var name, description, customSummary string
 	var position int
 
 	cmd := &cobra.Command{
@@ -21,7 +21,7 @@ func newUpdateCmd() *cobra.Command {
 			if err := cmdutil.RequireNonNegativeIntFlag(c, "position", position); err != nil {
 				return err
 			}
-			if err := cmdutil.RequireAnyFlagChanged(c, "name", "description", "custom-summary", "custom-button-text", "position"); err != nil {
+			if err := cmdutil.RequireAnyFlagChanged(c, "name", "description", "custom-summary", "position"); err != nil {
 				return err
 			}
 
@@ -36,9 +36,6 @@ func newUpdateCmd() *cobra.Command {
 			if flags.Changed("custom-summary") {
 				params.Set("custom_summary", customSummary)
 			}
-			if flags.Changed("custom-button-text") {
-				params.Set("custom_button_text", customButtonText)
-			}
 			if flags.Changed("position") {
 				params.Set("position", strconv.Itoa(position))
 			}
@@ -50,7 +47,6 @@ func newUpdateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "Override product name")
 	cmd.Flags().StringVar(&description, "description", "", "Override product description (HTML allowed)")
 	cmd.Flags().StringVar(&customSummary, "custom-summary", "", "Override product summary")
-	cmd.Flags().StringVar(&customButtonText, "custom-button-text", "", "Override CTA button text")
 	cmd.Flags().IntVar(&position, "position", 0, "Sort position in the dashboard list")
 
 	return cmd

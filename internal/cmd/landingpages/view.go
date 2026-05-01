@@ -30,7 +30,6 @@ func newViewCmd() *cobra.Command {
 						Name             string      `json:"name"`
 						Description      string      `json:"description"`
 						CustomSummary    string      `json:"custom_summary"`
-						CustomButtonText string      `json:"custom_button_text"`
 						Position         api.JSONInt `json:"position"`
 					} `json:"landing_page"`
 				}
@@ -63,11 +62,6 @@ func newViewCmd() *cobra.Command {
 				}
 				if lp.CustomSummary != "" {
 					if err := output.Writef(opts.Out(), "Summary: %s\n", lp.CustomSummary); err != nil {
-						return err
-					}
-				}
-				if lp.CustomButtonText != "" {
-					if err := output.Writef(opts.Out(), "Button: %s\n", lp.CustomButtonText); err != nil {
 						return err
 					}
 				}

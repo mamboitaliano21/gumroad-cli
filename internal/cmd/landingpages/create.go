@@ -19,7 +19,7 @@ type createLandingPageResponse struct {
 }
 
 func newCreateCmd() *cobra.Command {
-	var product, name, description, customSummary, customButtonText string
+	var product, name, description, customSummary string
 	var position int
 
 	cmd := &cobra.Command{
@@ -50,9 +50,6 @@ product page as the canonical URL.`,
 			if flags.Changed("custom-summary") {
 				params.Set("custom_summary", customSummary)
 			}
-			if flags.Changed("custom-button-text") {
-				params.Set("custom_button_text", customButtonText)
-			}
 			if flags.Changed("position") {
 				params.Set("position", strconv.Itoa(position))
 			}
@@ -81,7 +78,6 @@ product page as the canonical URL.`,
 	cmd.Flags().StringVar(&name, "name", "", "Override product name")
 	cmd.Flags().StringVar(&description, "description", "", "Override product description (HTML allowed)")
 	cmd.Flags().StringVar(&customSummary, "custom-summary", "", "Override product summary")
-	cmd.Flags().StringVar(&customButtonText, "custom-button-text", "", "Override CTA button text")
 	cmd.Flags().IntVar(&position, "position", 0, "Sort position in the dashboard list")
 
 	return cmd

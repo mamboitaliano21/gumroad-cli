@@ -62,7 +62,6 @@ func landingPageHandler(t *testing.T) http.HandlerFunc {
 				"name":               "Spring Sale",
 				"description":        "<p>Limited time</p>",
 				"custom_summary":     "Save big this spring",
-				"custom_button_text": "Buy now",
 				"position":           0,
 			},
 		})
@@ -221,7 +220,7 @@ func TestView_RendersAllFields(t *testing.T) {
 		}
 	})
 
-	for _, want := range []string{"Spring Sale", "abc12345", "https://gumroad.com/l/dynphp?lp=abc12345", "dynphp", "Save big this spring", "Buy now"} {
+	for _, want := range []string{"Spring Sale", "abc12345", "https://gumroad.com/l/dynphp?lp=abc12345", "dynphp", "Save big this spring"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in output:\n%s", want, out)
 		}
@@ -233,7 +232,7 @@ func TestView_OmitsEmptyOptionalFields(t *testing.T) {
 		testutil.JSON(t, w, map[string]any{
 			"landing_page": map[string]any{
 				"id": "lp1", "slug": "abc12345", "url": "u", "product_permalink": "dynphp",
-				"name": "", "custom_summary": "", "custom_button_text": "", "position": 0,
+				"name": "", "custom_summary": "", "position": 0,
 			},
 		})
 	})
@@ -248,9 +247,6 @@ func TestView_OmitsEmptyOptionalFields(t *testing.T) {
 
 	if strings.Contains(out, "Summary:") {
 		t.Errorf("Summary line should be omitted when empty:\n%s", out)
-	}
-	if strings.Contains(out, "Button:") {
-		t.Errorf("Button line should be omitted when empty:\n%s", out)
 	}
 }
 
@@ -323,7 +319,7 @@ func TestCreate_CorrectEndpointAndMethod(t *testing.T) {
 }
 
 func TestCreate_PassesAllOverrides(t *testing.T) {
-	var gotName, gotDesc, gotSummary, gotButton, gotPosition string
+	var gotName, gotDesc, gotSummary, gotPosition string
 	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
 			t.Fatalf("ParseForm failed: %v", err)
@@ -331,7 +327,6 @@ func TestCreate_PassesAllOverrides(t *testing.T) {
 		gotName = r.PostForm.Get("name")
 		gotDesc = r.PostForm.Get("description")
 		gotSummary = r.PostForm.Get("custom_summary")
-		gotButton = r.PostForm.Get("custom_button_text")
 		gotPosition = r.PostForm.Get("position")
 		testutil.JSON(t, w, map[string]any{
 			"landing_page": map[string]any{"id": "lp1", "slug": "abc12345", "url": "u", "name": gotName},
@@ -344,7 +339,6 @@ func TestCreate_PassesAllOverrides(t *testing.T) {
 		"--name", "Spring Sale",
 		"--description", "<p>Limited time</p>",
 		"--custom-summary", "Save big",
-		"--custom-button-text", "Buy now",
 		"--position", "3",
 	})
 	testutil.CaptureStdout(func() {
@@ -357,7 +351,6 @@ func TestCreate_PassesAllOverrides(t *testing.T) {
 		{"name", gotName, "Spring Sale"},
 		{"description", gotDesc, "<p>Limited time</p>"},
 		{"custom_summary", gotSummary, "Save big"},
-		{"custom_button_text", gotButton, "Buy now"},
 		{"position", gotPosition, "3"},
 	} {
 		if c.got != c.want {
@@ -371,7 +364,7 @@ func TestCreate_OmitsUnsetFlags(t *testing.T) {
 		if err := r.ParseForm(); err != nil {
 			t.Fatalf("ParseForm failed: %v", err)
 		}
-		for _, key := range []string{"name", "description", "custom_summary", "custom_button_text", "position"} {
+		for _, key := range []string{"name", "description", "custom_summary", "position"} {
 			if _, ok := r.PostForm[key]; ok {
 				t.Errorf("did not pass --%s but request had key %q", key, key)
 			}
