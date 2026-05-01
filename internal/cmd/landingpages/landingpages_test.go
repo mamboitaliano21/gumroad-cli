@@ -54,15 +54,15 @@ func landingPageHandler(t *testing.T) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		testutil.JSON(t, w, map[string]any{
 			"landing_page": map[string]any{
-				"id":                 "lp_ext_1",
-				"slug":               "abc12345",
-				"url":                "https://gumroad.com/l/dynphp?lp=abc12345",
-				"product_id":         "prod_ext_1",
-				"product_permalink":  "dynphp",
-				"name":               "Spring Sale",
-				"description":        "<p>Limited time</p>",
-				"custom_summary":     "Save big this spring",
-				"position":           0,
+				"id":                "lp_ext_1",
+				"slug":              "abc12345",
+				"url":               "https://gumroad.com/l/dynphp?lp=abc12345",
+				"product_id":        "prod_ext_1",
+				"product_permalink": "dynphp",
+				"name":              "Spring Sale",
+				"description":       "<p>Limited time</p>",
+				"custom_summary":    "Save big this spring",
+				"position":          0,
 			},
 		})
 	}
