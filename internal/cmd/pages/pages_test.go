@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -369,6 +370,69 @@ func TestRefresh_PopulatesStateFromAPI(t *testing.T) {
 	}
 	if len(errs) != 1 || errs[0].Tag != "script" {
 		t.Fatalf("expected one script error, got: %v", errs)
+	}
+}
+
+func TestRefresh_ForwardsProductPermalinksWhenSet(t *testing.T) {
+	var observedPermalinks string
+	srv := testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		observedPermalinks = r.Form.Get("product_permalinks")
+		testutil.JSON(t, w, map[string]any{"html": "ok", "errors": []any{}})
+	})
+	_ = srv
+
+	dir := t.TempDir()
+	htmlPath := filepath.Join(dir, "p.html")
+	if err := os.WriteFile(htmlPath, []byte("<p>{{product.name}}</p>"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
+		t.Fatalf("write file: %v", err)
+	}
+	opts := testutil.TestOptions()
+	client := mustClient(t, opts)
+
+	state := &previewState{productPermalinks: "macwhisper,si"}
+	if err := refresh(client, htmlPath, state); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if observedPermalinks != "macwhisper,si" {
+		t.Fatalf("expected product_permalinks=macwhisper,si, got %q", observedPermalinks)
+	}
+}
+
+func TestRefresh_OmitsProductPermalinksWhenEmpty(t *testing.T) {
+	var observedForm url.Values
+	srv := testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		observedForm = r.Form
+		testutil.JSON(t, w, map[string]any{"html": "ok", "errors": []any{}})
+	})
+	_ = srv
+
+	dir := t.TempDir()
+	htmlPath := filepath.Join(dir, "p.html")
+	if err := os.WriteFile(htmlPath, []byte("<p>plain</p>"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
+		t.Fatalf("write file: %v", err)
+	}
+	opts := testutil.TestOptions()
+	client := mustClient(t, opts)
+
+	state := &previewState{}
+	if err := refresh(client, htmlPath, state); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if _, present := observedForm["product_permalinks"]; present {
+		t.Fatalf("expected product_permalinks to be absent when empty, got %v", observedForm["product_permalinks"])
+	}
+}
+
+func TestPreviewCmd_AcceptsProductsFlag(t *testing.T) {
+	cmd := newPreviewCmd()
+	flag := cmd.Flag("products")
+	if flag == nil {
+		t.Fatal("expected --products flag on preview command")
+	}
+	if flag.DefValue != "" {
+		t.Fatalf("expected --products default to be empty, got %q", flag.DefValue)
 	}
 }
 

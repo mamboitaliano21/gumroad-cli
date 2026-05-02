@@ -35,11 +35,12 @@ type sanitizeResponse struct {
 }
 
 type previewState struct {
-	mu       sync.RWMutex
-	html     string
-	errors   []sanitizeError
-	mtime    time.Time
-	revision uint64
+	mu                sync.RWMutex
+	html              string
+	errors            []sanitizeError
+	mtime             time.Time
+	revision          uint64
+	productPermalinks string
 }
 
 func (s *previewState) snapshot() (string, []sanitizeError, uint64) {
@@ -69,6 +70,7 @@ func (s *previewState) update(htmlBody string, errors []sanitizeError, mtime tim
 
 func newPreviewCmd() *cobra.Command {
 	var port int
+	var products string
 
 	cmd := &cobra.Command{
 		Use:   "preview <@file.html>",
@@ -76,7 +78,12 @@ func newPreviewCmd() *cobra.Command {
 		Long: `Watch an HTML file, POST it through the Gumroad sanitizer on every change,
 and serve a wrapped chromeless preview at http://localhost:7373 with a sidebar
 of any stripped tags or attributes. The killer feature for the LLM iteration
-loop — every save shows you exactly what the production renderer will accept.`,
+loop — every save shows you exactly what the production renderer will accept.
+
+Pass --products <permalink>[,<permalink>...] to expand {{product.X}} and
+{{seller.X}} tokens against real products in preview, matching what the
+production renderer will do at /pg/<slug>. Without --products, tokens
+resolve to empty strings and the preview shows the structural HTML only.`,
 		Args: cmdutil.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			opts := cmdutil.OptionsFrom(c)
@@ -95,7 +102,7 @@ loop — every save shows you exactly what the production renderer will accept.`
 			}
 			client := cmdutil.NewAPIClient(opts, token)
 
-			state := &previewState{}
+			state := &previewState{productPermalinks: products}
 			if err := refresh(client, path, state); err != nil {
 				return err
 			}
@@ -136,6 +143,7 @@ loop — every save shows you exactly what the production renderer will accept.`
 	}
 
 	cmd.Flags().IntVar(&port, "port", 7373, "Local preview port")
+	cmd.Flags().StringVar(&products, "products", "", "Comma-separated product permalinks for token interpolation")
 
 	return cmd
 }
@@ -189,6 +197,9 @@ func refresh(client *api.Client, path string, state *previewState) error {
 	params := url.Values{}
 	params.Set("content_html", string(body))
 	params.Set("mode", "lossy")
+	if state.productPermalinks != "" {
+		params.Set("product_permalinks", state.productPermalinks)
+	}
 	raw, err := client.Post("/pages/sanitize", params)
 	if err != nil {
 		return err
