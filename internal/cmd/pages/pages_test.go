@@ -1,10 +1,15 @@
 package pages
 
 import (
+	"context"
+	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -440,4 +445,549 @@ func TestRenderPreview_IncludesHotReloadScript(t *testing.T) {
 	if !strings.Contains(out, "<h1>x</h1>") {
 		t.Fatalf("preview output missing the body content; got: %s", out)
 	}
+}
+
+func TestNewPagesCmd_RegistersAllSubcommands(t *testing.T) {
+	cmd := NewPagesCmd()
+	want := []string{"list", "view", "create", "update", "delete", "preview", "init"}
+	got := map[string]bool{}
+	for _, sub := range cmd.Commands() {
+		got[strings.SplitN(sub.Use, " ", 2)[0]] = true
+	}
+	for _, name := range want {
+		if !got[name] {
+			t.Fatalf("expected subcommand %q to be registered; got %v", name, got)
+		}
+	}
+}
+
+func TestPreviewMux_RootRendersBody(t *testing.T) {
+	state := &previewState{}
+	state.update("<h1>brutalist</h1>", nil, mustNow(t))
+
+	mux := previewMux(state)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "<h1>brutalist</h1>") {
+		t.Fatalf("expected body to contain rendered content; got %s", rec.Body.String())
+	}
+	if rec.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+		t.Fatalf("expected text/html content-type, got %s", rec.Header().Get("Content-Type"))
+	}
+}
+
+func TestPreviewMux_RevisionReturnsCounter(t *testing.T) {
+	state := &previewState{}
+	state.update("<p>a</p>", nil, mustNow(t).Add(time.Second))
+	state.update("<p>b</p>", nil, mustNow(t).Add(2*time.Second))
+
+	mux := previewMux(state)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/revision", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	var got map[string]uint64
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatalf("decode revision body: %v", err)
+	}
+	if got["revision"] != 2 {
+		t.Fatalf("expected revision=2, got %v", got)
+	}
+}
+
+func TestPreviewMux_NotFoundForUnknownPath(t *testing.T) {
+	state := &previewState{}
+	mux := previewMux(state)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nope", nil))
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d", rec.Code)
+	}
+}
+
+func TestShouldRefresh_RaceFreeUnderConcurrentAccess(t *testing.T) {
+	state := &previewState{}
+	now := mustNow(t)
+	state.update("<p>x</p>", nil, now)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				_ = state.shouldRefresh(now)
+			}
+		}()
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				state.update("<p>y</p>", nil, now.Add(time.Duration(i*j+1)*time.Microsecond))
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+func TestWatch_StopsOnContextCancel(t *testing.T) {
+	srv := testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		testutil.JSON(t, w, map[string]any{"html": "<p>x</p>", "errors": []map[string]any{}})
+	})
+	_ = srv
+
+	dir := t.TempDir()
+	htmlPath := filepath.Join(dir, "p.html")
+	if err := os.WriteFile(htmlPath, []byte("<p>x</p>"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
+		t.Fatalf("write file: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	state := &previewState{}
+	opts := testutil.TestOptions()
+	client := mustClient(t, opts)
+
+	done := make(chan struct{})
+	go func() {
+		watch(ctx, client, htmlPath, state, opts)
+		close(done)
+	}()
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watch did not return after context cancel")
+	}
+}
+
+func TestWatch_LogsRefreshErrors(t *testing.T) {
+	srv := testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	})
+	_ = srv
+
+	dir := t.TempDir()
+	htmlPath := filepath.Join(dir, "p.html")
+	if err := os.WriteFile(htmlPath, []byte("<p>x</p>"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
+		t.Fatalf("write file: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	state := &previewState{}
+
+	errBuf := &strings.Builder{}
+	opts := testutil.TestOptions(testutil.Stderr(errBuf))
+	client := mustClient(t, opts)
+
+	done := make(chan struct{})
+	go func() {
+		watch(ctx, client, htmlPath, state, opts)
+		close(done)
+	}()
+	time.Sleep(700 * time.Millisecond)
+	cancel()
+	<-done
+	if !strings.Contains(errBuf.String(), "preview refresh error") {
+		t.Fatalf("expected refresh error message in stderr, got %q", errBuf.String())
+	}
+}
+
+func TestRefresh_NoOpWhenMtimeUnchanged(t *testing.T) {
+	calls := 0
+	srv := testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		testutil.JSON(t, w, map[string]any{"html": "<p>hi</p>", "errors": []map[string]any{}})
+	})
+	_ = srv
+
+	dir := t.TempDir()
+	htmlPath := filepath.Join(dir, "p.html")
+	if err := os.WriteFile(htmlPath, []byte("<p>hi</p>"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
+		t.Fatalf("write file: %v", err)
+	}
+
+	opts := testutil.TestOptions()
+	client := mustClient(t, opts)
+
+	state := &previewState{}
+	if err := refresh(client, htmlPath, state); err != nil {
+		t.Fatalf("first refresh: %v", err)
+	}
+	if err := refresh(client, htmlPath, state); err != nil {
+		t.Fatalf("second refresh: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected exactly one upstream call (mtime unchanged), got %d", calls)
+	}
+}
+
+func TestRefresh_ReturnsErrorWhenPathMissing(t *testing.T) {
+	opts := testutil.TestOptions()
+	client := mustClient(t, opts)
+	state := &previewState{}
+	err := refresh(client, filepath.Join(t.TempDir(), "does-not-exist.html"), state)
+	if err == nil {
+		t.Fatal("expected stat error for missing file")
+	}
+}
+
+func TestPreviewCmd_RejectsEmptyPath(t *testing.T) {
+	cmd := newPreviewCmd()
+	cmd.SetArgs([]string{"@"})
+	_, stderr := testutil.CaptureOutput(func() {
+		_ = cmd.Execute()
+	})
+	if !strings.Contains(stderr, "missing path") {
+		t.Fatalf("expected usage error about missing path, got %q", stderr)
+	}
+}
+
+func TestPreviewCmd_RejectsMissingFile(t *testing.T) {
+	cmd := newPreviewCmd()
+	cmd.SetArgs([]string{"@" + filepath.Join(t.TempDir(), "nope.html")})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected stat error for missing file")
+	}
+}
+
+func TestPreviewCmd_StartsAndStopsCleanly(t *testing.T) {
+	srv := testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		testutil.JSON(t, w, map[string]any{"html": "<p>hi</p>", "errors": []map[string]any{}})
+	})
+	_ = srv
+
+	dir := t.TempDir()
+	htmlPath := filepath.Join(dir, "p.html")
+	if err := os.WriteFile(htmlPath, []byte("<p>hi</p>"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
+		t.Fatalf("write file: %v", err)
+	}
+
+	port := freePort(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cmd := newPreviewCmd()
+	cmd.SetContext(ctx)
+	cmd = testutil.Command(cmd)
+	cmd.SetArgs([]string{"--port", port, "@" + htmlPath})
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, _ = testutil.CaptureOutput(func() {
+			errCh <- cmd.Execute()
+		})
+	}()
+
+	if err := waitForPort(port, 2*time.Second); err != nil {
+		cancel()
+		t.Fatalf("preview server did not bind: %v", err)
+	}
+
+	resp, err := http.Get("http://localhost:" + port + "/")
+	if err != nil {
+		t.Fatalf("preview GET: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "<p>hi</p>") {
+		t.Fatalf("preview body unexpected: %d %s", resp.StatusCode, body)
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("preview cmd returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("preview cmd did not return after cancel")
+	}
+}
+
+func freePort(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	addr := srv.Listener.Addr().String()
+	srv.Close()
+	idx := strings.LastIndex(addr, ":")
+	if idx < 0 {
+		t.Fatalf("unexpected addr: %s", addr)
+	}
+	return addr[idx+1:]
+}
+
+func waitForPort(port string, d time.Duration) error {
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		resp, err := http.Get("http://localhost:" + port + "/revision")
+		if err == nil {
+			resp.Body.Close()
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return io.EOF
+}
+
+func TestReadContent_ReadsLiteralWhenNoAtPrefix(t *testing.T) {
+	got, err := readContent("<h1>literal</h1>")
+	if err != nil {
+		t.Fatalf("readContent literal: %v", err)
+	}
+	if got != "<h1>literal</h1>" {
+		t.Fatalf("expected literal passthrough, got %q", got)
+	}
+}
+
+func TestReadContent_RejectsEmptyString(t *testing.T) {
+	if _, err := readContent(""); err == nil {
+		t.Fatal("expected error on empty content")
+	}
+}
+
+func TestReadContent_ReadsStdin(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	old := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = old })
+
+	go func() {
+		defer w.Close()
+		_, _ = io.WriteString(w, "<p>from-stdin</p>")
+	}()
+
+	got, err := readContent("@-")
+	if err != nil {
+		t.Fatalf("readContent stdin: %v", err)
+	}
+	if got != "<p>from-stdin</p>" {
+		t.Fatalf("expected stdin passthrough, got %q", got)
+	}
+}
+
+func TestReadContent_ReturnsErrorForMissingFile(t *testing.T) {
+	if _, err := readContent("@" + filepath.Join(t.TempDir(), "nope.html")); err == nil {
+		t.Fatal("expected error for missing file")
+	}
+}
+
+func TestList_EmptyResponseShowsNoneFound(t *testing.T) {
+	srv := testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		testutil.JSON(t, w, map[string]any{"pages": []map[string]any{}})
+	})
+	_ = srv
+
+	cmd := newListCmd()
+	cmd.SetArgs([]string{})
+	stdout, _ := testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	})
+	if !strings.Contains(stdout, "No pages found.") {
+		t.Fatalf("expected empty-state message, got %q", stdout)
+	}
+}
+
+func TestList_PlainOutputEmitsRows(t *testing.T) {
+	srv := testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		testutil.JSON(t, w, map[string]any{
+			"pages": []map[string]any{
+				{"slug": "abc", "title": "T", "published": true, "url": "u"},
+			},
+		})
+	})
+	_ = srv
+
+	cmd := testutil.Command(newListCmd(), testutil.PlainOutput())
+	cmd.SetArgs([]string{})
+	stdout, _ := testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	})
+	if !strings.Contains(stdout, "abc") || !strings.Contains(stdout, "yes") {
+		t.Fatalf("expected plain rows, got %q", stdout)
+	}
+}
+
+func TestView_PlainOutput(t *testing.T) {
+	testutil.Setup(t, pageHandler(t, "abc12345", "T", false))
+	cmd := testutil.Command(newViewCmd(), testutil.PlainOutput())
+	cmd.SetArgs([]string{"abc12345"})
+	stdout, _ := testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	})
+	if !strings.Contains(stdout, "abc12345") || !strings.Contains(stdout, "draft") {
+		t.Fatalf("expected plain row, got %q", stdout)
+	}
+}
+
+func TestView_PrintsLinkedProducts(t *testing.T) {
+	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		testutil.JSON(t, w, map[string]any{
+			"page": map[string]any{
+				"slug":               "abc",
+				"title":              "T",
+				"published":          true,
+				"url":                "https://gumroad.com/pg/abc",
+				"content_html":       "<p>x</p>",
+				"product_permalinks": []string{"prod1", "prod2"},
+			},
+		})
+	})
+	cmd := newViewCmd()
+	cmd.SetArgs([]string{"abc"})
+	stdout, _ := testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	})
+	if !strings.Contains(stdout, "prod1") || !strings.Contains(stdout, "prod2") {
+		t.Fatalf("expected linked products listed, got %q", stdout)
+	}
+}
+
+func TestUpdate_ReplacesProductList(t *testing.T) {
+	var observed []string
+	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		observed = r.Form["product_permalinks[]"]
+		testutil.JSON(t, w, map[string]any{"page": map[string]any{"slug": "abc"}})
+	})
+
+	cmd := newUpdateCmd()
+	cmd.SetArgs([]string{"abc", "--product", "p1,p2", "--product", "p3"})
+	_, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	})
+	if len(observed) != 3 || observed[0] != "p1" || observed[1] != "p2" || observed[2] != "p3" {
+		t.Fatalf("expected p1,p2,p3 sent, got %v", observed)
+	}
+}
+
+func TestUpdate_ClearsProductsWhenAllValuesEmpty(t *testing.T) {
+	var observed []string
+	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		observed = r.Form["product_permalinks[]"]
+		testutil.JSON(t, w, map[string]any{"page": map[string]any{"slug": "abc"}})
+	})
+
+	cmd := newUpdateCmd()
+	cmd.SetArgs([]string{"abc", "--product", ""})
+	_, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	})
+	if len(observed) != 1 || observed[0] != "" {
+		t.Fatalf("expected single empty value to clear, got %v", observed)
+	}
+}
+
+func TestUpdate_PropagatesContentReadError(t *testing.T) {
+	cmd := newUpdateCmd()
+	cmd.SetArgs([]string{"abc", "--content", "@" + filepath.Join(t.TempDir(), "nope.html")})
+	_, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected error from missing content file")
+		}
+	})
+}
+
+func TestDelete_AbortsOnConfirmationError(t *testing.T) {
+	called := false
+	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		testutil.JSON(t, w, map[string]any{})
+	})
+
+	cmd := testutil.Command(newDeleteCmd(), testutil.NoInput(true))
+	cmd.SetArgs([]string{"abc12345"})
+	_, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected error when --no-input forbids the prompt")
+		}
+	})
+	if called {
+		t.Fatal("API should not be called when confirmation is impossible")
+	}
+}
+
+func TestInit_FailsWithoutForceWhenFileExists(t *testing.T) {
+	dir := t.TempDir()
+	prevDir, _ := os.Getwd()
+	_ = os.Chdir(dir)
+	t.Cleanup(func() { _ = os.Chdir(prevDir) })
+
+	if err := os.WriteFile(filepath.Join(dir, "gumroad-page.html"), []byte("existing"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
+		t.Fatalf("seed: %v", err)
+	}
+
+	cmd := newInitCmd()
+	cmd.SetArgs([]string{"--template", "brutalist"})
+	_, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected error without --force")
+		}
+	})
+
+	body, _ := os.ReadFile(filepath.Join(dir, "gumroad-page.html"))
+	if string(body) != "existing" {
+		t.Fatalf("expected file untouched, got %q", body)
+	}
+}
+
+func TestInit_ForceOverwritesExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	prevDir, _ := os.Getwd()
+	_ = os.Chdir(dir)
+	t.Cleanup(func() { _ = os.Chdir(prevDir) })
+
+	if err := os.WriteFile(filepath.Join(dir, "gumroad-page.html"), []byte("old"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
+		t.Fatalf("seed: %v", err)
+	}
+
+	cmd := newInitCmd()
+	cmd.SetArgs([]string{"--template", "hero", "--force"})
+	_, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	})
+
+	body, _ := os.ReadFile(filepath.Join(dir, "gumroad-page.html"))
+	if !strings.Contains(string(body), "A simple hero page") {
+		t.Fatalf("expected hero template body, got %q", body)
+	}
+}
+
+func TestInit_RejectsUnknownTemplate(t *testing.T) {
+	dir := t.TempDir()
+	prevDir, _ := os.Getwd()
+	_ = os.Chdir(dir)
+	t.Cleanup(func() { _ = os.Chdir(prevDir) })
+
+	cmd := newInitCmd()
+	cmd.SetArgs([]string{"--template", "bogus"})
+	_, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected error for unknown template")
+		}
+	})
 }

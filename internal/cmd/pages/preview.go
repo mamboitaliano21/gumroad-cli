@@ -48,6 +48,12 @@ func (s *previewState) snapshot() (string, []sanitizeError, uint64) {
 	return s.html, s.errors, s.revision
 }
 
+func (s *previewState) shouldRefresh(mtime time.Time) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return !mtime.Equal(s.mtime)
+}
+
 func (s *previewState) update(htmlBody string, errors []sanitizeError, mtime time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -101,23 +107,7 @@ loop — every save shows you exactly what the production renderer will accept.`
 
 			go watch(ctx, client, path, state, opts)
 
-			mux := http.NewServeMux()
-			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/" {
-					http.NotFound(w, r)
-					return
-				}
-				htmlBody, errs, rev := state.snapshot()
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				if _, err := w.Write([]byte(renderPreview(htmlBody, errs, rev))); err != nil {
-					return
-				}
-			})
-			mux.HandleFunc("/revision", func(w http.ResponseWriter, r *http.Request) {
-				_, _, rev := state.snapshot()
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]uint64{"revision": rev})
-			})
+			mux := previewMux(state)
 
 			server := &http.Server{
 				Addr:              fmt.Sprintf(":%d", port),
@@ -150,6 +140,25 @@ loop — every save shows you exactly what the production renderer will accept.`
 	return cmd
 }
 
+func previewMux(state *previewState) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		htmlBody, errs, rev := state.snapshot()
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(renderPreview(htmlBody, errs, rev)))
+	})
+	mux.HandleFunc("/revision", func(w http.ResponseWriter, r *http.Request) {
+		_, _, rev := state.snapshot()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]uint64{"revision": rev})
+	})
+	return mux
+}
+
 func watch(ctx interface{ Done() <-chan struct{} }, client *api.Client, path string, state *previewState, opts cmdutil.Options) {
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
@@ -170,7 +179,7 @@ func refresh(client *api.Client, path string, state *previewState) error {
 	if err != nil {
 		return err
 	}
-	if stat.ModTime().Equal(state.mtime) {
+	if !state.shouldRefresh(stat.ModTime()) {
 		return nil
 	}
 	body, err := os.ReadFile(path)
