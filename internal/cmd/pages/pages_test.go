@@ -1,0 +1,443 @@
+package pages
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/antiwork/gumroad-cli/internal/api"
+	"github.com/antiwork/gumroad-cli/internal/cmdutil"
+	"github.com/antiwork/gumroad-cli/internal/testutil"
+)
+
+func mustClient(t *testing.T, opts cmdutil.Options) *api.Client {
+	t.Helper()
+	return cmdutil.NewAPIClient(opts, "test-token")
+}
+
+func mustNow(t *testing.T) time.Time {
+	t.Helper()
+	return time.Now()
+}
+
+func pageHandler(t *testing.T, slug, title string, published bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		testutil.JSON(t, w, map[string]any{
+			"page": map[string]any{
+				"slug":               slug,
+				"title":              title,
+				"published":          published,
+				"url":                "https://gumroad.com/pg/" + slug,
+				"content_html":       "<p>x</p>",
+				"product_permalinks": []string{},
+			},
+		})
+	}
+}
+
+func TestList_RendersTable(t *testing.T) {
+	srv := testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/pages") {
+			t.Errorf("unexpected request path: %s", r.URL.Path)
+		}
+		testutil.JSON(t, w, map[string]any{
+			"pages": []map[string]any{
+				{"slug": "abc12345", "title": "Brutalist", "published": true, "url": "https://gumroad.com/pg/abc12345"},
+				{"slug": "def67890", "title": "Hero", "published": false, "url": "https://gumroad.com/pg/def67890"},
+			},
+		})
+	})
+	_ = srv
+
+	cmd := newListCmd()
+	cmd.SetArgs([]string{})
+	stdout, _ := testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	})
+	if !strings.Contains(stdout, "abc12345") || !strings.Contains(stdout, "Brutalist") {
+		t.Fatalf("expected table to include both rows; got: %s", stdout)
+	}
+}
+
+func TestView_FetchesByPath(t *testing.T) {
+	var observed string
+	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		observed = r.URL.Path
+		pageHandler(t, "abc12345", "Brutalist", true)(w, r)
+	})
+
+	cmd := newViewCmd()
+	cmd.SetArgs([]string{"abc12345"})
+	stdout, _ := testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	})
+	if !strings.Contains(observed, "/pages/abc12345") {
+		t.Fatalf("expected GET /pages/abc12345, got %s", observed)
+	}
+	if !strings.Contains(stdout, "Brutalist") || !strings.Contains(stdout, "abc12345") {
+		t.Fatalf("expected page details in stdout; got: %s", stdout)
+	}
+}
+
+func TestCreate_RequiresTitleAndContent(t *testing.T) {
+	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("should not call API without required flags")
+	})
+
+	cmd := newCreateCmd()
+	cmd.SetArgs([]string{})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--title") {
+		t.Fatalf("expected --title required error, got: %v", err)
+	}
+}
+
+func TestCreate_PostsContentAndMode(t *testing.T) {
+	var (
+		observedMode    string
+		observedContent string
+		observedTitle   string
+	)
+	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Fatalf("parse form: %v", err)
+		}
+		observedMode = r.Form.Get("mode")
+		observedContent = r.Form.Get("content_html")
+		observedTitle = r.Form.Get("title")
+		pageHandler(t, "newslug1", "Demo", false)(w, r)
+	})
+
+	dir := t.TempDir()
+	htmlPath := filepath.Join(dir, "p.html")
+	body := "<section><h1>Hi</h1></section>"
+	if err := os.WriteFile(htmlPath, []byte(body), 0o644); err != nil { //nolint:gosec // G306: test scaffold
+		t.Fatalf("write file: %v", err)
+	}
+
+	cmd := newCreateCmd()
+	cmd.SetArgs([]string{"--title", "Demo", "--content", "@" + htmlPath, "--mode", "lossy"})
+	if _, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	}); observedTitle != "Demo" {
+		t.Fatalf("expected title=Demo, got %q", observedTitle)
+	}
+	if observedContent != body {
+		t.Fatalf("expected content forwarded verbatim, got %q", observedContent)
+	}
+	if observedMode != "lossy" {
+		t.Fatalf("expected mode=lossy, got %q", observedMode)
+	}
+}
+
+func TestInit_WritesTemplateAndPromptingGuide(t *testing.T) {
+	dir := t.TempDir()
+	prevDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(prevDir) })
+
+	cmd := newInitCmd()
+	cmd.SetArgs([]string{"--template", "brutalist"})
+	_, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	})
+
+	pageBody, err := os.ReadFile(filepath.Join(dir, "gumroad-page.html"))
+	if err != nil {
+		t.Fatalf("expected gumroad-page.html written: %v", err)
+	}
+	if !strings.Contains(string(pageBody), "gumroad-button") {
+		t.Fatalf("expected brutalist template to include the gumroad-button widget; got: %s", pageBody)
+	}
+
+	guideBody, err := os.ReadFile(filepath.Join(dir, "CLAUDE.md"))
+	if err != nil {
+		t.Fatalf("expected CLAUDE.md written: %v", err)
+	}
+	if !strings.Contains(string(guideBody), "Designing Gumroad Pages") {
+		t.Fatalf("expected CLAUDE.md to include prompting guide header")
+	}
+
+	cursorBody, err := os.ReadFile(filepath.Join(dir, ".cursor", "rules", "gumroad-pages.mdc"))
+	if err != nil {
+		t.Fatalf("expected .cursor/rules/gumroad-pages.mdc written: %v", err)
+	}
+	if !strings.Contains(string(cursorBody), "alwaysApply: true") {
+		t.Fatalf("expected Cursor rule frontmatter; got: %s", cursorBody)
+	}
+}
+
+func TestInit_AppendsCLAUDEWhenAlreadyPresent(t *testing.T) {
+	dir := t.TempDir()
+	prevDir, _ := os.Getwd()
+	_ = os.Chdir(dir)
+	t.Cleanup(func() { _ = os.Chdir(prevDir) })
+
+	if err := os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte("# Existing\n"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
+		t.Fatalf("seed CLAUDE.md: %v", err)
+	}
+
+	cmd := newInitCmd()
+	cmd.SetArgs([]string{"--template", "brutalist"})
+	_, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	})
+
+	body, _ := os.ReadFile(filepath.Join(dir, "CLAUDE.md"))
+	if !strings.Contains(string(body), "# Existing") {
+		t.Fatalf("expected existing content preserved; got: %s", body)
+	}
+	if !strings.Contains(string(body), "Designing Gumroad Pages") {
+		t.Fatalf("expected guide appended; got: %s", body)
+	}
+}
+
+func TestPickTemplate_Defaults(t *testing.T) {
+	got, err := pickTemplate("")
+	if err != nil || !strings.Contains(got, "gumroad-button") {
+		t.Fatalf("expected default brutalist template, got err=%v body contains gumroad-button=%v", err, strings.Contains(got, "gumroad-button"))
+	}
+}
+
+func TestPickTemplate_Unknown(t *testing.T) {
+	if _, err := pickTemplate("bogus"); err == nil {
+		t.Fatalf("expected error for unknown template")
+	}
+}
+
+func TestRenderSidebar_Empty(t *testing.T) {
+	out := renderSidebar(nil)
+	if !strings.Contains(out, "No issues") {
+		t.Fatalf("expected empty-state message, got: %s", out)
+	}
+}
+
+func TestRenderSidebar_WithErrors(t *testing.T) {
+	out := renderSidebar([]sanitizeError{
+		{Tag: "script", Line: 14, Reason: "disallowed tag"},
+		{Tag: "div", Attr: "onclick", Line: 3, Reason: "disallowed attribute"},
+	})
+	if !strings.Contains(out, "&lt;script&gt;") || !strings.Contains(out, "[onclick]") {
+		t.Fatalf("expected escaped error rows, got: %s", out)
+	}
+}
+
+func TestPromptingGuide_ContainsSafetyKeywords(t *testing.T) {
+	for _, want := range []string{"gumroad-button", "gumroad-product-embed", "data-gumroad-overlay-checkout", "Banned"} {
+		if !strings.Contains(PromptingGuide, want) {
+			t.Fatalf("PromptingGuide missing required term %q", want)
+		}
+	}
+}
+
+func TestUpdate_RequiresAtLeastOneFlag(t *testing.T) {
+	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("should not call API without any flags")
+	})
+
+	cmd := newUpdateCmd()
+	cmd.SetArgs([]string{"abc12345"})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected error when no flags changed")
+	}
+}
+
+func TestUpdate_PostsTitle(t *testing.T) {
+	var observedTitle string
+	var observedMethod string
+	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		observedMethod = r.Method
+		_ = r.ParseForm()
+		observedTitle = r.Form.Get("title")
+		testutil.JSON(t, w, map[string]any{"page": map[string]any{"slug": "abc12345"}})
+	})
+
+	cmd := newUpdateCmd()
+	cmd.SetArgs([]string{"abc12345", "--title", "Renamed"})
+	if _, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	}); observedMethod != http.MethodPut {
+		t.Fatalf("expected PUT, got %s", observedMethod)
+	}
+	if observedTitle != "Renamed" {
+		t.Fatalf("expected title=Renamed, got %q", observedTitle)
+	}
+}
+
+func TestDelete_SkipsConfirmationWithYes(t *testing.T) {
+	var observedMethod string
+	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		observedMethod = r.Method
+		testutil.JSON(t, w, map[string]any{"page": nil, "message": "deleted"})
+	})
+
+	cmd := testutil.Command(newDeleteCmd(), testutil.Yes(true))
+	cmd.SetArgs([]string{"abc12345"})
+	if _, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	}); observedMethod != http.MethodDelete {
+		t.Fatalf("expected DELETE, got %s", observedMethod)
+	}
+}
+
+func TestRefresh_PopulatesStateFromAPI(t *testing.T) {
+	var observedPath string
+	srv := testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		observedPath = r.URL.Path
+		testutil.JSON(t, w, map[string]any{
+			"html":   "<p>hi</p>",
+			"errors": []map[string]any{{"tag": "script", "line": 1, "reason": "disallowed tag"}},
+		})
+	})
+	_ = srv
+
+	dir := t.TempDir()
+	htmlPath := filepath.Join(dir, "p.html")
+	if err := os.WriteFile(htmlPath, []byte("<p>hi</p><script>x</script>"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
+		t.Fatalf("write file: %v", err)
+	}
+
+	opts := testutil.TestOptions()
+	client := mustClient(t, opts)
+
+	state := &previewState{}
+	if err := refresh(client, htmlPath, state); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if !strings.HasSuffix(observedPath, "/pages/sanitize") {
+		t.Fatalf("expected sanitize endpoint, got %s", observedPath)
+	}
+	body, errs, rev := state.snapshot()
+	if rev != 1 {
+		t.Fatalf("expected revision=1 after first refresh, got %d", rev)
+	}
+	if !strings.Contains(body, "<p>hi</p>") {
+		t.Fatalf("expected sanitized html stored, got: %s", body)
+	}
+	if len(errs) != 1 || errs[0].Tag != "script" {
+		t.Fatalf("expected one script error, got: %v", errs)
+	}
+}
+
+func TestUpdate_PostsContentInLossyMode(t *testing.T) {
+	var observedMode string
+	var observedContent string
+	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		observedMode = r.Form.Get("mode")
+		observedContent = r.Form.Get("content_html")
+		testutil.JSON(t, w, map[string]any{"page": map[string]any{"slug": "abc"}})
+	})
+
+	dir := t.TempDir()
+	htmlPath := filepath.Join(dir, "p.html")
+	if err := os.WriteFile(htmlPath, []byte("<h1>x</h1>"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
+		t.Fatalf("write file: %v", err)
+	}
+	cmd := newUpdateCmd()
+	cmd.SetArgs([]string{"abc12345", "--content", "@" + htmlPath, "--mode", "lossy"})
+	if _, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	}); observedMode != "lossy" {
+		t.Fatalf("expected lossy, got %q", observedMode)
+	}
+	if !strings.Contains(observedContent, "<h1>x</h1>") {
+		t.Fatalf("expected content forwarded, got %q", observedContent)
+	}
+}
+
+func TestUpdate_TogglePublish(t *testing.T) {
+	var observedPublish string
+	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		observedPublish = r.Form.Get("published")
+		testutil.JSON(t, w, map[string]any{"page": map[string]any{"slug": "abc"}})
+	})
+	cmd := newUpdateCmd()
+	cmd.SetArgs([]string{"abc12345", "--publish", "true"})
+	if _, _ = testutil.CaptureOutput(func() {
+		_ = cmd.Execute()
+	}); observedPublish != "true" {
+		t.Fatalf("expected published=true, got %q", observedPublish)
+	}
+}
+
+func TestPickTemplate_AllVariants(t *testing.T) {
+	for _, name := range []string{"hero", "profile"} {
+		got, err := pickTemplate(name)
+		if err != nil {
+			t.Fatalf("template %s: %v", name, err)
+		}
+		if got == "" {
+			t.Fatalf("template %s: empty body", name)
+		}
+	}
+}
+
+func TestNormalizeMode_DefaultsToStrict(t *testing.T) {
+	if normalizeMode("") != "strict" {
+		t.Fatalf("expected strict default")
+	}
+	if normalizeMode("LoSsY") != "lossy" {
+		t.Fatalf("expected case-insensitive lossy match")
+	}
+}
+
+func TestNormalizeBool_RecognizesCommonAffirmatives(t *testing.T) {
+	for _, in := range []string{"true", "TRUE", "yes", "1", "on"} {
+		if normalizeBool(in) != "true" {
+			t.Fatalf("expected %q to normalize to true", in)
+		}
+	}
+	if normalizeBool("nope") != "false" {
+		t.Fatalf("expected non-affirmative to normalize to false")
+	}
+}
+
+func TestPreviewState_NoUpdateOnSameMtime(t *testing.T) {
+	state := &previewState{}
+	now := mustNow(t)
+	if !state.update("a", nil, now) {
+		t.Fatal("first update should advance revision")
+	}
+	if state.update("b", nil, now) {
+		t.Fatal("same mtime should not advance revision")
+	}
+	body, _, rev := state.snapshot()
+	if rev != 1 || body != "a" {
+		t.Fatalf("expected revision=1 and body=a, got rev=%d body=%q", rev, body)
+	}
+}
+
+func TestRenderPreview_IncludesHotReloadScript(t *testing.T) {
+	out := renderPreview("<h1>x</h1>", nil, 7)
+	if !strings.Contains(out, "/revision") {
+		t.Fatalf("preview output missing hot-reload script; got: %s", out)
+	}
+	if !strings.Contains(out, "<h1>x</h1>") {
+		t.Fatalf("preview output missing the body content; got: %s", out)
+	}
+}
