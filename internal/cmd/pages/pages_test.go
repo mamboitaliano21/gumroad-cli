@@ -512,6 +512,48 @@ func TestPreviewMux_NotFoundForUnknownPath(t *testing.T) {
 	}
 }
 
+func TestRefresh_DoesNotRaceWithConcurrentUpdates(t *testing.T) {
+	srv := testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		testutil.JSON(t, w, map[string]any{
+			"html":   "<p>x</p>",
+			"errors": []map[string]any{},
+		})
+	})
+	_ = srv
+
+	dir := t.TempDir()
+	htmlPath := filepath.Join(dir, "p.html")
+	if err := os.WriteFile(htmlPath, []byte("<p>x</p>"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
+		t.Fatalf("write file: %v", err)
+	}
+
+	opts := testutil.TestOptions()
+	client := mustClient(t, opts)
+	state := &previewState{}
+
+	const iters = 80
+	const goroutines = 4
+	base := time.Now()
+
+	var wg sync.WaitGroup
+	for i := 0; i < goroutines; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < iters; j++ {
+				_ = refresh(client, htmlPath, state)
+			}
+		}()
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < iters; j++ {
+				state.update("<p>concurrent</p>", nil, base.Add(time.Duration(i*iters+j+1)*time.Microsecond))
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
 func TestShouldRefresh_RaceFreeUnderConcurrentAccess(t *testing.T) {
 	state := &previewState{}
 	now := mustNow(t)

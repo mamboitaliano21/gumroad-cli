@@ -203,7 +203,6 @@ func refresh(client *api.Client, path string, state *previewState) error {
 
 func renderPreview(body string, errs []sanitizeError, revision uint64) string {
 	sidebar := renderSidebar(errs)
-	// Hot-reload: tiny script polls /revision; reloads when it advances.
 	script := fmt.Sprintf(`
 <script>
   (function () {

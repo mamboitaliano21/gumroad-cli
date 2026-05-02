@@ -1,10 +1,7 @@
 package pages
 
-// PromptingGuide is the body of the agent prompting guide bundled into
-// `gumroad pages init`. It's the same content that lives at
-// gumroad.com/help/article/4915-pages-prompting-guide. See
-// gumroad/app/models/pages/prompting_guide.rb — keep these in sync.
-// (A spec on the gumroad side asserts the two strings match byte-for-byte.)
+// PromptingGuide is the agent guide bundled into `gumroad pages init`.
+// Keep in sync with gumroad/app/models/pages/prompting_guide.rb.
 const PromptingGuide = `# Designing Gumroad Pages
 
 A Gumroad Page is sanitized HTML rendered on gumroad.com. Output a single HTML
