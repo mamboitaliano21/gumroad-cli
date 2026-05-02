@@ -67,14 +67,44 @@ Page stays correct when the product is renamed or repriced.
 
 Available tokens (resolve against the FIRST linked product):
 
+Product identity:
+
 - ` + "`{{product.name}}`" + ` — e.g. ` + "`Beautiful films widget`" + `
-- ` + "`{{product.price}}`" + ` — formatted with currency symbol, e.g. ` + "`$5`" + `
-- ` + "`{{product.price_cents}}`" + ` — raw integer, e.g. ` + "`500`" + `
+- ` + "`{{product.description}}`" + ` — rich-text description as HTML (sanitized server-side; prefer this over ad-hoc body copy)
 - ` + "`{{product.url}}`" + ` — product page URL, e.g. ` + "`https://seller.gumroad.com/l/abc`" + `
 - ` + "`{{product.checkout_url}}`" + ` — same URL with ` + "`?wanted=true`" + ` appended (instant checkout)
-- ` + "`{{product.thumbnail_url}}`" + ` — image URL, empty string if no thumbnail
+
+Pricing:
+
+- ` + "`{{product.price}}`" + ` — formatted with currency symbol, e.g. ` + "`$5`" + ` or ` + "`€64`" + `
+- ` + "`{{product.price_cents}}`" + ` — raw integer, e.g. ` + "`500`" + `
+
+Social proof:
+
+- ` + "`{{product.rating}}`" + ` — average rating, e.g. ` + "`4.8`" + ` (` + "`0.0`" + ` if no reviews)
+- ` + "`{{product.review_count}}`" + ` — number of ratings, e.g. ` + "`213`" + ` (` + "`0`" + ` if no reviews)
+
+Visuals:
+
+- ` + "`{{product.thumbnail_url}}`" + ` — single thumbnail URL, empty string if none set
+- ` + "`{{product.cover_url}}`" + ` — first cover image URL (the main hero shot), empty string if none
+- ` + "`{{product.covers[N].url}}`" + ` — Nth cover image URL (0-indexed); empty string if N is out of bounds
+
+Variants / pricing tiers:
+
+- ` + "`{{product.variants[N].name}}`" + ` — Nth variant's name, e.g. ` + "`MacWhisper Pro`" + `
+- ` + "`{{product.variants[N].price}}`" + ` — Nth variant's full price (base + price_difference), formatted with currency, e.g. ` + "`€64`" + `
+- ` + "`{{product.variants[N].description}}`" + ` — Nth variant's description, e.g. ` + "`1 license, personal use`" + `
+
+Seller:
+
 - ` + "`{{seller.name}}`" + ` — display name (falls back to username)
 - ` + "`{{seller.username}}`" + ` — handle, e.g. ` + "`gumbofilm`" + `
+- ` + "`{{seller.avatar_url}}`" + ` — avatar URL (default placeholder if no avatar uploaded)
+
+Indexed tokens (` + "`covers[N]`, `variants[N]`" + `) are 0-indexed. Out-of-bounds
+indices resolve to an empty string — safe to template more slots than the
+product has and have the extras render as nothing.
 
 Unknown tokens (typos, future tokens) are left literally in the output so
 you can spot them. Tokens inside ` + "`<script>`/`<style>`" + ` make no difference —
@@ -95,6 +125,52 @@ Brutalist aesthetic — heavy borders, monospace, bold colors:
   <a class="gumroad-button mt-12 inline-block bg-black text-yellow-300 font-mono text-3xl px-8 py-4 border-[8px]"
      href="{{product.checkout_url}}"
      data-gumroad-overlay-checkout="true">Get it →</a>
+</section>
+` + "```" + `
+
+## Example (tiered product with cover gallery, social proof, and per-tier pricing)
+
+` + "```html" + `
+<header class="px-8 py-12 border-b-2 border-black">
+  <div class="flex items-center gap-4">
+    <img src="{{seller.avatar_url}}" class="w-12 h-12 rounded-full" alt="{{seller.name}}" />
+    <span class="font-medium">{{seller.name}}</span>
+  </div>
+  <h1 class="text-6xl font-black mt-8">{{product.name}}</h1>
+  <p class="mt-4 text-xl">★ {{product.rating}} · {{product.review_count}} reviews</p>
+</header>
+
+<section class="grid grid-cols-2 gap-2 px-8 py-8">
+  <img src="{{product.covers[0].url}}" class="w-full" alt="" />
+  <img src="{{product.covers[1].url}}" class="w-full" alt="" />
+  <img src="{{product.covers[2].url}}" class="w-full" alt="" />
+  <img src="{{product.covers[3].url}}" class="w-full" alt="" />
+</section>
+
+<article class="prose prose-lg mx-auto px-8 py-12">{{product.description}}</article>
+
+<section class="px-8 py-12 bg-gray-50">
+  <h2 class="text-3xl font-bold mb-8">Pricing</h2>
+  <div class="grid grid-cols-3 gap-6">
+    <div class="border-2 border-black p-6">
+      <h3 class="text-xl font-bold">{{product.variants[0].name}}</h3>
+      <p class="text-sm mt-2">{{product.variants[0].description}}</p>
+      <p class="text-3xl font-black mt-6">{{product.variants[0].price}}</p>
+    </div>
+    <div class="border-2 border-black p-6">
+      <h3 class="text-xl font-bold">{{product.variants[1].name}}</h3>
+      <p class="text-sm mt-2">{{product.variants[1].description}}</p>
+      <p class="text-3xl font-black mt-6">{{product.variants[1].price}}</p>
+    </div>
+    <div class="border-2 border-black p-6">
+      <h3 class="text-xl font-bold">{{product.variants[2].name}}</h3>
+      <p class="text-sm mt-2">{{product.variants[2].description}}</p>
+      <p class="text-3xl font-black mt-6">{{product.variants[2].price}}</p>
+    </div>
+  </div>
+  <a class="gumroad-button mt-12 inline-block bg-black text-white px-8 py-4"
+     href="{{product.checkout_url}}"
+     data-gumroad-overlay-checkout="true">Buy now</a>
 </section>
 ` + "```" + `
 `

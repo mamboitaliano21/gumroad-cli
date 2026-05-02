@@ -252,6 +252,33 @@ func TestPromptingGuide_ContainsSafetyKeywords(t *testing.T) {
 	}
 }
 
+func TestPromptingGuide_ListsAllSupportedTokens(t *testing.T) {
+	tokens := []string{
+		"{{product.name}}",
+		"{{product.description}}",
+		"{{product.url}}",
+		"{{product.checkout_url}}",
+		"{{product.price}}",
+		"{{product.price_cents}}",
+		"{{product.rating}}",
+		"{{product.review_count}}",
+		"{{product.thumbnail_url}}",
+		"{{product.cover_url}}",
+		"{{product.covers[N].url}}",
+		"{{product.variants[N].name}}",
+		"{{product.variants[N].price}}",
+		"{{product.variants[N].description}}",
+		"{{seller.name}}",
+		"{{seller.username}}",
+		"{{seller.avatar_url}}",
+	}
+	for _, want := range tokens {
+		if !strings.Contains(PromptingGuide, want) {
+			t.Fatalf("PromptingGuide missing token %q", want)
+		}
+	}
+}
+
 func TestUpdate_RequiresAtLeastOneFlag(t *testing.T) {
 	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("should not call API without any flags")
