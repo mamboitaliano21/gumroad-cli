@@ -122,6 +122,7 @@ Variants / pricing tiers:
 - ` + "`{{product.variants[N].name}}`" + ` — Nth variant's name, e.g. ` + "`MacWhisper Pro`" + `
 - ` + "`{{product.variants[N].price}}`" + ` — Nth variant's full price (base + price_difference), formatted with currency, e.g. ` + "`€64`" + `
 - ` + "`{{product.variants[N].description}}`" + ` — Nth variant's description, e.g. ` + "`1 license, personal use`" + `
+- ` + "`{{product.variants[N].checkout_url}}`" + ` — same as ` + "`{{product.checkout_url}}`" + ` but pre-selects the Nth tier (` + "`?wanted=true&option=<external_id>`" + `). Use this on per-tier CTAs so the buyer lands on the right tier — bare ` + "`{{product.checkout_url}}`" + ` defaults to variant 0, which on a Pay-what-you-want / Free tier silently routes paid-tier CTAs to a $0 checkout.
 
 Seller:
 
@@ -200,9 +201,9 @@ For SVG icon stroke widths use ` + "`stroke-[1.5]`" + ` (the ` + "`stroke-width`
       <p class="text-3xl font-black mt-6">{{product.variants[2].price}}</p>
     </div>
   </div>
-  <a href="{{product.checkout_url}}"
+  <a href="{{product.variants[1].checkout_url}}"
      class="mt-12 inline-block bg-black text-white px-8 py-4 rounded">
-    Buy now
+    Buy {{product.variants[1].name}}
   </a>
 </section>
 ` + "```" + `

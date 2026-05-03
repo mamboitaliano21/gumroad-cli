@@ -266,6 +266,7 @@ func TestPromptingGuide_ListsAllSupportedTokens(t *testing.T) {
 		"{{product.variants[N].name}}",
 		"{{product.variants[N].price}}",
 		"{{product.variants[N].description}}",
+		"{{product.variants[N].checkout_url}}",
 		"{{seller.name}}",
 		"{{seller.username}}",
 		"{{seller.avatar_url}}",
