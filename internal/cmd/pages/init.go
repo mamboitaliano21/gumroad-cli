@@ -1,9 +1,13 @@
 package pages
 
 import (
+	"encoding/json"
 	"fmt"
+	"html"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/antiwork/gumroad-cli/internal/cmdutil"
@@ -11,81 +15,250 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const starterTemplate = `<!--
-  Replace this scaffold with your design.
-  Tokens like {{product.name}} resolve server-side from the linked product.
-  See CLAUDE.md (also written by ` + "`gumroad pages init`" + `) for the full token list,
-  allowed tags, and sanitizer gotchas.
--->
-<section class="px-8 py-32 text-center">
-  <h1 class="text-6xl font-bold">{{product.name}}</h1>
-  <p class="mt-6 text-xl text-gray-600 max-w-2xl mx-auto">
-    {{product.description}}
-  </p>
-  <a href="{{product.checkout_url}}"
-     class="mt-12 inline-block bg-black text-white text-xl px-10 py-5 rounded-lg">
-    Buy for {{product.price}}
-  </a>
-</section>
-`
+type initVariantOption struct {
+	Name            string `json:"name"`
+	PriceDifference int    `json:"price_difference"`
+	Description     string `json:"description"`
+}
+
+type initVariantCategory struct {
+	Title   string              `json:"title"`
+	Options []initVariantOption `json:"options"`
+}
+
+type initCover struct {
+	URL string `json:"url"`
+}
+
+type initProduct struct {
+	Name           string                `json:"name"`
+	Description    string                `json:"description"`
+	Price          int                   `json:"price"`
+	Currency       string                `json:"currency"`
+	FormattedPrice string                `json:"formatted_price"`
+	Covers         []initCover           `json:"covers"`
+	Variants       []initVariantCategory `json:"variants"`
+}
+
+type initProductResponse struct {
+	Product initProduct `json:"product"`
+}
 
 func newInitCmd() *cobra.Command {
 	var force bool
 
 	cmd := &cobra.Command{
-		Use:   "init",
-		Short: "Scaffold a Page starter file plus agent prompting guides",
-		Long: `Writes three files into the current directory:
+		Use:   "init <product-permalink>",
+		Short: "Scaffold a Page starter file pre-populated with a real product",
+		Long: `Fetches the product (` + "`GET /v2/products/<permalink>`" + `), pre-bakes its
+name, price, description, cover, and pricing tiers into a canonical starter
+template, and writes three files into the current directory:
 
-  gumroad-page.html              Starter HTML to iterate on
+  gumroad-page.html              Pre-baked HTML — open in any browser to preview
   CLAUDE.md                      Prompting guide (appended if exists)
-  .cursor/rules/gumroad-pages.mdc  Cursor rule mirror of the prompting guide`,
-		Args: cmdutil.ExactArgs(0),
+  .cursor/rules/gumroad-pages.mdc  Cursor rule mirror of the prompting guide
+
+Per-tier Buy buttons use {{product.variants[N].checkout_url}} tokens that
+expand server-side at render time, so the published checkout pre-selects
+the correct variant. Everything else in the file is concrete — no tokens.`,
+		Args: cmdutil.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			opts := cmdutil.OptionsFrom(c)
+			permalink := strings.TrimSpace(args[0])
+			if permalink == "" {
+				return fmt.Errorf("product permalink is required")
+			}
+
 			cwd, err := os.Getwd()
 			if err != nil {
 				return err
 			}
 
-			if err := writeFile(filepath.Join(cwd, "gumroad-page.html"), starterTemplate, force); err != nil {
-				return err
-			}
-			if err := output.Writef(opts.Out(), "✓ Wrote gumroad-page.html\n"); err != nil {
-				return err
-			}
-
-			if err := appendFile(filepath.Join(cwd, "CLAUDE.md"), PromptingGuide); err != nil {
-				return err
-			}
-			if err := output.Writef(opts.Out(), "✓ Wrote CLAUDE.md (agent instructions for Gumroad Pages)\n"); err != nil {
-				return err
-			}
-
-			cursorDir := filepath.Join(cwd, ".cursor", "rules")
-			if err := os.MkdirAll(cursorDir, 0o755); err != nil {
-				return fmt.Errorf("could not create %s: %w", cursorDir, err)
-			}
-			cursorBody := "---\ndescription: Gumroad Pages design rules\nalwaysApply: true\n---\n\n" + PromptingGuide
-			if err := writeFile(filepath.Join(cursorDir, "gumroad-pages.mdc"), cursorBody, true); err != nil {
-				return err
-			}
-			if err := output.Writef(opts.Out(), "✓ Wrote .cursor/rules/gumroad-pages.mdc\n"); err != nil {
-				return err
-			}
-
-			if !opts.Quiet {
-				if err := output.Writef(opts.Out(), "\nNext: gumroad pages preview @gumroad-page.html\n"); err != nil {
-					return err
+			pagePath := filepath.Join(cwd, "gumroad-page.html")
+			if !force {
+				if _, statErr := os.Stat(pagePath); statErr == nil {
+					return fmt.Errorf("%s already exists (use --force to overwrite)", pagePath)
 				}
 			}
-			return nil
+
+			return cmdutil.RunRequest(opts, "Fetching product...", "GET",
+				cmdutil.JoinPath("products", permalink), url.Values{},
+				func(data json.RawMessage) error {
+					var resp initProductResponse
+					if err := json.Unmarshal(data, &resp); err != nil {
+						return fmt.Errorf("could not parse product response: %w", err)
+					}
+					return writeInitFiles(opts, cwd, permalink, resp.Product, force)
+				})
 		},
 	}
 
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite existing gumroad-page.html")
 
 	return cmd
+}
+
+func writeInitFiles(opts cmdutil.Options, cwd, permalink string, product initProduct, force bool) error {
+	starter := renderStarter(permalink, product)
+	if err := writeFile(filepath.Join(cwd, "gumroad-page.html"), starter, force); err != nil {
+		return err
+	}
+	if err := output.Writef(opts.Out(), "✓ Wrote gumroad-page.html (%s — %s)\n",
+		product.Name, formatBasePrice(product)); err != nil {
+		return err
+	}
+
+	if err := appendFile(filepath.Join(cwd, "CLAUDE.md"), PromptingGuide); err != nil {
+		return err
+	}
+	if err := output.Writef(opts.Out(), "✓ Wrote CLAUDE.md (agent instructions for Gumroad Pages)\n"); err != nil {
+		return err
+	}
+
+	cursorDir := filepath.Join(cwd, ".cursor", "rules")
+	if err := os.MkdirAll(cursorDir, 0o755); err != nil {
+		return fmt.Errorf("could not create %s: %w", cursorDir, err)
+	}
+	cursorBody := "---\ndescription: Gumroad Pages design rules\nalwaysApply: true\n---\n\n" + PromptingGuide
+	if err := writeFile(filepath.Join(cursorDir, "gumroad-pages.mdc"), cursorBody, true); err != nil {
+		return err
+	}
+	if err := output.Writef(opts.Out(), "✓ Wrote .cursor/rules/gumroad-pages.mdc\n"); err != nil {
+		return err
+	}
+
+	if !opts.Quiet {
+		title := product.Name
+		if title == "" {
+			title = "Untitled"
+		}
+		next := fmt.Sprintf(`
+Next:
+  gumroad pages preview @gumroad-page.html
+  gumroad pages create --title %q --content @gumroad-page.html --product %s --publish
+`, title, permalink)
+		if err := output.Writef(opts.Out(), "%s", next); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func renderStarter(permalink string, p initProduct) string {
+	var sb strings.Builder
+
+	fmt.Fprintf(&sb, `<!--
+  Generated by `+"`gumroad pages init %s`"+`.
+  Concrete values for name, price, description, cover, variant names + prices.
+  Variant Buy buttons use {{product.variants[N].checkout_url}} tokens that
+  expand server-side at render so the published checkout pre-selects the
+  correct tier. See CLAUDE.md for the full sanitizer rules + token list.
+-->
+`, html.EscapeString(permalink))
+
+	sb.WriteString(`<section class="bg-white text-gray-900">
+  <div class="max-w-5xl mx-auto px-6 py-20 md:px-12 md:py-32 text-center">
+`)
+	fmt.Fprintf(&sb, "    <h1 class=\"text-5xl md:text-7xl font-bold tracking-tight\">%s</h1>\n",
+		html.EscapeString(p.Name))
+
+	if desc := plainTextDescription(p.Description); desc != "" {
+		fmt.Fprintf(&sb, "    <p class=\"mt-8 text-lg md:text-xl text-gray-600 leading-relaxed max-w-2xl mx-auto\">%s</p>\n",
+			html.EscapeString(desc))
+	}
+
+	if len(p.Covers) > 0 && p.Covers[0].URL != "" {
+		fmt.Fprintf(&sb, "    <img src=\"%s\" alt=\"%s\" class=\"mt-12 mx-auto rounded-xl shadow-2xl max-w-3xl w-full\" />\n",
+			html.EscapeString(p.Covers[0].URL), html.EscapeString(p.Name))
+	}
+
+	sb.WriteString(`  </div>
+</section>
+`)
+
+	options := flattenOptions(p.Variants)
+	if len(options) > 0 {
+		sb.WriteString(`<section class="bg-gray-50 px-6 py-20 md:px-12 md:py-32">
+  <div class="max-w-6xl mx-auto">
+    <h2 class="text-3xl md:text-4xl font-bold text-center mb-16">Choose your tier</h2>
+    <div class="grid gap-8 md:grid-cols-3">
+`)
+		for i, opt := range options {
+			price := formatPrice(p.Price+opt.PriceDifference, p.Currency)
+			fmt.Fprintf(&sb, `      <div class="bg-white rounded-2xl p-8 border border-gray-200 flex flex-col">
+        <h3 class="text-2xl font-bold">%s</h3>
+        <p class="mt-4 text-4xl font-black">%s</p>
+        <a href="{{product.variants[%d].checkout_url}}" class="mt-auto pt-8 inline-block bg-black text-white text-center text-lg font-medium px-6 py-4 rounded-lg hover:bg-gray-800 transition">
+          Get %s
+        </a>
+      </div>
+`, html.EscapeString(opt.Name), price, i, html.EscapeString(opt.Name))
+		}
+		sb.WriteString(`    </div>
+  </div>
+</section>
+`)
+	} else {
+		checkoutURL := fmt.Sprintf("https://app.gumroad.com/checkout?product=%s", url.QueryEscape(permalink))
+		fmt.Fprintf(&sb, `<section class="bg-gray-50 px-6 py-20 text-center">
+  <a href="%s" class="inline-block bg-black text-white text-xl px-12 py-6 rounded-lg hover:bg-gray-800 transition">
+    Buy for %s
+  </a>
+</section>
+`, checkoutURL, html.EscapeString(formatBasePrice(p)))
+	}
+
+	return sb.String()
+}
+
+func flattenOptions(cats []initVariantCategory) []initVariantOption {
+	for _, cat := range cats {
+		if len(cat.Options) > 0 {
+			return cat.Options
+		}
+	}
+	return nil
+}
+
+var htmlTagRegex = regexp.MustCompile(`<[^>]+>`)
+
+func plainTextDescription(desc string) string {
+	stripped := htmlTagRegex.ReplaceAllString(desc, "")
+	stripped = html.UnescapeString(stripped)
+	stripped = strings.Join(strings.Fields(stripped), " ")
+	const max = 280
+	if len(stripped) > max {
+		stripped = strings.TrimSpace(stripped[:max]) + "…"
+	}
+	return stripped
+}
+
+func formatBasePrice(p initProduct) string {
+	if p.FormattedPrice != "" {
+		return p.FormattedPrice
+	}
+	return formatPrice(p.Price, p.Currency)
+}
+
+var currencySymbols = map[string]string{
+	"usd": "$",
+	"eur": "€",
+	"gbp": "£",
+	"jpy": "¥",
+	"cad": "CA$",
+	"aud": "A$",
+	"brl": "R$",
+}
+
+func formatPrice(cents int, currency string) string {
+	symbol, ok := currencySymbols[strings.ToLower(currency)]
+	if !ok {
+		symbol = strings.ToUpper(currency) + " "
+	}
+	if cents%100 == 0 {
+		return fmt.Sprintf("%s%d", symbol, cents/100)
+	}
+	return fmt.Sprintf("%s%d.%02d", symbol, cents/100, cents%100)
 }
 
 func writeFile(path, body string, overwrite bool) error {

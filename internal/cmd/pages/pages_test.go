@@ -144,7 +144,39 @@ func TestCreate_PostsContentAndMode(t *testing.T) {
 	}
 }
 
-func TestInit_WritesTemplateAndPromptingGuide(t *testing.T) {
+func macwhisperProductHandler(t *testing.T, observedPath *string) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		if observedPath != nil {
+			*observedPath = r.URL.Path
+		}
+		testutil.JSON(t, w, map[string]any{
+			"product": map[string]any{
+				"name":            "MacWhisper",
+				"description":     "<p>Privacy-first Mac dictation app powered by Whisper.</p>",
+				"price":           5900,
+				"currency":        "eur",
+				"formatted_price": "€59",
+				"covers": []map[string]any{
+					{"id": "cover1", "url": "https://example.com/macwhisper-hero.png"},
+				},
+				"variants": []map[string]any{
+					{
+						"title": "Tier",
+						"options": []map[string]any{
+							{"name": "Free", "price_difference": 0, "description": "Limited features"},
+							{"name": "Pro", "price_difference": 0, "description": "Full personal use"},
+							{"name": "Business", "price_difference": 4000, "description": "Commercial use"},
+						},
+					},
+				},
+			},
+		})
+	}
+}
+
+func chdirTemp(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
 	prevDir, err := os.Getwd()
 	if err != nil {
@@ -154,26 +186,65 @@ func TestInit_WritesTemplateAndPromptingGuide(t *testing.T) {
 		t.Fatalf("chdir: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chdir(prevDir) })
+	return dir
+}
+
+func TestInit_PreBakesProductIntoStarterAndWritesGuides(t *testing.T) {
+	var observedPath string
+	testutil.Setup(t, macwhisperProductHandler(t, &observedPath))
+
+	dir := chdirTemp(t)
 
 	cmd := newInitCmd()
-	cmd.SetArgs(nil)
+	cmd.SetArgs([]string{"macwhisper"})
 	_, _ = testutil.CaptureOutput(func() {
 		if err := cmd.Execute(); err != nil {
 			t.Fatalf("execute: %v", err)
 		}
 	})
 
+	if !strings.Contains(observedPath, "/products/macwhisper") {
+		t.Fatalf("expected GET /v2/products/macwhisper, got %q", observedPath)
+	}
+
 	pageBody, err := os.ReadFile(filepath.Join(dir, "gumroad-page.html"))
 	if err != nil {
 		t.Fatalf("expected gumroad-page.html written: %v", err)
 	}
-	for _, want := range []string{"{{product.checkout_url}}", "{{product.name}}", "{{product.price}}"} {
-		if !strings.Contains(string(pageBody), want) {
-			t.Fatalf("expected starter to include %q; got: %s", want, pageBody)
+	body := string(pageBody)
+	for _, want := range []string{
+		"MacWhisper",
+		"https://example.com/macwhisper-hero.png",
+		"Privacy-first Mac dictation app",
+		"Free",
+		"Pro",
+		"Business",
+		"€59",
+		"€99",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected starter to include %q; got: %s", want, body)
 		}
 	}
-	if strings.Contains(string(pageBody), "gumroad-button") {
-		t.Fatalf("starter must not use the gumroad-button widget; got: %s", pageBody)
+	for _, banned := range []string{
+		"{{product.name}}",
+		"{{product.price}}",
+		"{{product.description}}",
+		"{{product.checkout_url}}",
+		"gumroad-button",
+	} {
+		if strings.Contains(body, banned) {
+			t.Fatalf("starter must not contain %q; got: %s", banned, body)
+		}
+	}
+	for _, wantToken := range []string{
+		"{{product.variants[0].checkout_url}}",
+		"{{product.variants[1].checkout_url}}",
+		"{{product.variants[2].checkout_url}}",
+	} {
+		if !strings.Contains(body, wantToken) {
+			t.Fatalf("expected per-variant checkout token %q; got: %s", wantToken, body)
+		}
 	}
 
 	guideBody, err := os.ReadFile(filepath.Join(dir, "CLAUDE.md"))
@@ -193,18 +264,41 @@ func TestInit_WritesTemplateAndPromptingGuide(t *testing.T) {
 	}
 }
 
+func TestInit_PrintsNextCommandsWithPermalinkPreFilled(t *testing.T) {
+	testutil.Setup(t, macwhisperProductHandler(t, nil))
+	chdirTemp(t)
+
+	cmd := testutil.WithOptions(newInitCmd(), testutil.TestOptions(testutil.Quiet(false)))
+	cmd.SetArgs([]string{"macwhisper"})
+	stdout, _ := testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	})
+
+	for _, want := range []string{
+		"gumroad pages preview @gumroad-page.html",
+		"gumroad pages create",
+		"--product macwhisper",
+		"--publish",
+		`"MacWhisper"`,
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("expected next-command output to include %q; got: %s", want, stdout)
+		}
+	}
+}
+
 func TestInit_AppendsCLAUDEWhenAlreadyPresent(t *testing.T) {
-	dir := t.TempDir()
-	prevDir, _ := os.Getwd()
-	_ = os.Chdir(dir)
-	t.Cleanup(func() { _ = os.Chdir(prevDir) })
+	testutil.Setup(t, macwhisperProductHandler(t, nil))
+	dir := chdirTemp(t)
 
 	if err := os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte("# Existing\n"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
 		t.Fatalf("seed CLAUDE.md: %v", err)
 	}
 
 	cmd := newInitCmd()
-	cmd.SetArgs(nil)
+	cmd.SetArgs([]string{"macwhisper"})
 	_, _ = testutil.CaptureOutput(func() {
 		if err := cmd.Execute(); err != nil {
 			t.Fatalf("execute: %v", err)
@@ -217,6 +311,90 @@ func TestInit_AppendsCLAUDEWhenAlreadyPresent(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "Designing Gumroad Pages") {
 		t.Fatalf("expected guide appended; got: %s", body)
+	}
+}
+
+func TestInit_RequiresPositionalPermalink(t *testing.T) {
+	testutil.Setup(t, macwhisperProductHandler(t, nil))
+	chdirTemp(t)
+
+	cmd := newInitCmd()
+	cmd.SetArgs(nil)
+	_, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected error when no permalink is given")
+		}
+	})
+}
+
+func TestInit_NoVariantsRendersSingleBuyButton(t *testing.T) {
+	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		testutil.JSON(t, w, map[string]any{
+			"product": map[string]any{
+				"name":            "Single",
+				"description":     "",
+				"price":           1500,
+				"currency":        "usd",
+				"formatted_price": "$15",
+				"covers":          []map[string]any{},
+				"variants":        []map[string]any{},
+			},
+		})
+	})
+	dir := chdirTemp(t)
+
+	cmd := newInitCmd()
+	cmd.SetArgs([]string{"single"})
+	_, _ = testutil.CaptureOutput(func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	})
+
+	body, _ := os.ReadFile(filepath.Join(dir, "gumroad-page.html"))
+	got := string(body)
+	if !strings.Contains(got, "https://app.gumroad.com/checkout?product=single") {
+		t.Fatalf("expected fallback main checkout URL; got: %s", got)
+	}
+	if !strings.Contains(got, "Buy for $15") {
+		t.Fatalf("expected single Buy button with formatted price; got: %s", got)
+	}
+	if strings.Contains(got, "Choose your tier") {
+		t.Fatalf("did not expect pricing grid heading for variantless product; got: %s", got)
+	}
+}
+
+func TestPlainTextDescription_StripsHTMLAndTruncates(t *testing.T) {
+	out := plainTextDescription("<p><strong>Hello</strong> world</p>\n<p>line 2</p>")
+	if out != "Hello world line 2" {
+		t.Fatalf("unexpected stripped output: %q", out)
+	}
+	long := strings.Repeat("abcdefghij ", 60)
+	got := plainTextDescription(long)
+	if !strings.HasSuffix(got, "…") {
+		t.Fatalf("expected truncation ellipsis; got %q", got)
+	}
+	if len(got) > 285 {
+		t.Fatalf("expected truncated to ~280 chars; got %d", len(got))
+	}
+}
+
+func TestFormatPrice_KnownAndUnknownCurrencies(t *testing.T) {
+	cases := []struct {
+		cents    int
+		currency string
+		want     string
+	}{
+		{5900, "eur", "€59"},
+		{5950, "usd", "$59.50"},
+		{1000, "JPY", "¥10"},
+		{4200, "xyz", "XYZ 42"},
+	}
+	for _, tc := range cases {
+		got := formatPrice(tc.cents, tc.currency)
+		if got != tc.want {
+			t.Fatalf("formatPrice(%d, %q) = %q, want %q", tc.cents, tc.currency, got, tc.want)
+		}
 	}
 }
 
@@ -1049,17 +1227,19 @@ func TestDelete_AbortsOnConfirmationError(t *testing.T) {
 }
 
 func TestInit_FailsWithoutForceWhenFileExists(t *testing.T) {
-	dir := t.TempDir()
-	prevDir, _ := os.Getwd()
-	_ = os.Chdir(dir)
-	t.Cleanup(func() { _ = os.Chdir(prevDir) })
+	apiCalls := 0
+	testutil.Setup(t, func(w http.ResponseWriter, r *http.Request) {
+		apiCalls++
+		macwhisperProductHandler(t, nil)(w, r)
+	})
+	dir := chdirTemp(t)
 
 	if err := os.WriteFile(filepath.Join(dir, "gumroad-page.html"), []byte("existing"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
 		t.Fatalf("seed: %v", err)
 	}
 
 	cmd := newInitCmd()
-	cmd.SetArgs(nil)
+	cmd.SetArgs([]string{"macwhisper"})
 	_, _ = testutil.CaptureOutput(func() {
 		if err := cmd.Execute(); err == nil {
 			t.Fatal("expected error without --force")
@@ -1070,20 +1250,21 @@ func TestInit_FailsWithoutForceWhenFileExists(t *testing.T) {
 	if string(body) != "existing" {
 		t.Fatalf("expected file untouched, got %q", body)
 	}
+	if apiCalls != 0 {
+		t.Fatalf("expected API skipped on overwrite-block path, got %d calls", apiCalls)
+	}
 }
 
-func TestInit_ForceOverwritesExistingFile(t *testing.T) {
-	dir := t.TempDir()
-	prevDir, _ := os.Getwd()
-	_ = os.Chdir(dir)
-	t.Cleanup(func() { _ = os.Chdir(prevDir) })
+func TestInit_ForceOverwritesExistingFileWithFreshFetch(t *testing.T) {
+	testutil.Setup(t, macwhisperProductHandler(t, nil))
+	dir := chdirTemp(t)
 
 	if err := os.WriteFile(filepath.Join(dir, "gumroad-page.html"), []byte("old"), 0o644); err != nil { //nolint:gosec // G306: test scaffold
 		t.Fatalf("seed: %v", err)
 	}
 
 	cmd := newInitCmd()
-	cmd.SetArgs([]string{"--force"})
+	cmd.SetArgs([]string{"macwhisper", "--force"})
 	_, _ = testutil.CaptureOutput(func() {
 		if err := cmd.Execute(); err != nil {
 			t.Fatalf("execute: %v", err)
@@ -1091,7 +1272,7 @@ func TestInit_ForceOverwritesExistingFile(t *testing.T) {
 	})
 
 	body, _ := os.ReadFile(filepath.Join(dir, "gumroad-page.html"))
-	if !strings.Contains(string(body), "{{product.name}}") {
-		t.Fatalf("expected starter body with token, got %q", body)
+	if !strings.Contains(string(body), "MacWhisper") {
+		t.Fatalf("expected starter body with real product name, got %q", body)
 	}
 }

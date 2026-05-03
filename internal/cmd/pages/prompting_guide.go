@@ -7,6 +7,19 @@ const PromptingGuide = `# Designing Gumroad Pages
 A Gumroad Page is sanitized HTML rendered on gumroad.com. Output a single HTML
 fragment using only the allowed tags below. Style with Tailwind classes.
 
+## Starting from ` + "`gumroad pages init <permalink>`" + `
+
+` + "`gumroad-page.html`" + ` already shows the real linked product — name, price,
+description, cover, and per-tier pricing cards are concrete values pre-baked
+from ` + "`GET /v2/products/<permalink>`" + `. Iterate on the design, not on
+placeholder copy. The visual you see in the browser is the visual a buyer sees.
+
+The only tokens left in the file are per-tier ` + "`{{product.variants[N].checkout_url}}`" + `
+on the Buy buttons — those expand server-side at render so the published
+checkout pre-selects the correct tier. Replace any concrete value with a
+token from the table below if you want auto-sync (e.g. swap the hardcoded
+price for ` + "`{{product.price}}`" + ` so the page tracks future repricing).
+
 ## Allowed tags
 
 Structural: ` + "`div`, `section`, `article`, `header`, `footer`, `main`, `aside`, `nav`" + `
@@ -60,9 +73,9 @@ Use a plain ` + "`<a>`" + ` pointing at ` + "`{{product.checkout_url}}`" + `:
 </a>
 ` + "```" + `
 
-` + "`{{product.checkout_url}}`" + ` resolves to the product page with ` + "`?wanted=true`" + `
-appended, so the buyer lands with the buy panel pre-opened. Use Tailwind
-classes for all styling — every Tailwind class works.
+` + "`{{product.checkout_url}}`" + ` resolves directly to the checkout page
+(` + "`gumroad.com/checkout?product=<perm>`" + `), so the buyer skips the product
+page entirely. Use Tailwind classes for all styling — every Tailwind class works.
 
 ## Product card embed
 
