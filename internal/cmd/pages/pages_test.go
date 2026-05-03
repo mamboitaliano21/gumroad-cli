@@ -353,8 +353,8 @@ func TestInit_NoVariantsRendersSingleBuyButton(t *testing.T) {
 
 	body, _ := os.ReadFile(filepath.Join(dir, "gumroad-page.html"))
 	got := string(body)
-	if !strings.Contains(got, "https://app.gumroad.com/checkout?product=single") {
-		t.Fatalf("expected fallback main checkout URL; got: %s", got)
+	if !strings.Contains(got, `href="{{product.checkout_url}}"`) {
+		t.Fatalf("expected fallback Buy button to use {{product.checkout_url}} token (env-aware on render); got: %s", got)
 	}
 	if !strings.Contains(got, "Buy for $15") {
 		t.Fatalf("expected single Buy button with formatted price; got: %s", got)
@@ -381,19 +381,20 @@ func TestPlainTextDescription_StripsHTMLAndTruncates(t *testing.T) {
 
 func TestFormatPrice_KnownAndUnknownCurrencies(t *testing.T) {
 	cases := []struct {
-		cents    int
+		amount   int
 		currency string
 		want     string
 	}{
 		{5900, "eur", "€59"},
 		{5950, "usd", "$59.50"},
-		{1000, "JPY", "¥10"},
+		{1000, "JPY", "¥1000"},
+		{12000, "krw", "₩12000"},
 		{4200, "xyz", "XYZ 42"},
 	}
 	for _, tc := range cases {
-		got := formatPrice(tc.cents, tc.currency)
+		got := formatPrice(tc.amount, tc.currency)
 		if got != tc.want {
-			t.Fatalf("formatPrice(%d, %q) = %q, want %q", tc.cents, tc.currency, got, tc.want)
+			t.Fatalf("formatPrice(%d, %q) = %q, want %q", tc.amount, tc.currency, got, tc.want)
 		}
 	}
 }

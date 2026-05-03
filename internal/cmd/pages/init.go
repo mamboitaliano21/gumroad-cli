@@ -199,13 +199,12 @@ func renderStarter(permalink string, p initProduct) string {
 </section>
 `)
 	} else {
-		checkoutURL := fmt.Sprintf("https://app.gumroad.com/checkout?product=%s", url.QueryEscape(permalink))
 		fmt.Fprintf(&sb, `<section class="bg-gray-50 px-6 py-20 text-center">
-  <a href="%s" class="inline-block bg-black text-white text-xl px-12 py-6 rounded-lg hover:bg-gray-800 transition">
+  <a href="{{product.checkout_url}}" class="inline-block bg-black text-white text-xl px-12 py-6 rounded-lg hover:bg-gray-800 transition">
     Buy for %s
   </a>
 </section>
-`, checkoutURL, html.EscapeString(formatBasePrice(p)))
+`, html.EscapeString(formatBasePrice(p)))
 	}
 
 	return sb.String()
@@ -248,17 +247,31 @@ var currencySymbols = map[string]string{
 	"cad": "CA$",
 	"aud": "A$",
 	"brl": "R$",
+	"krw": "₩",
 }
 
-func formatPrice(cents int, currency string) string {
-	symbol, ok := currencySymbols[strings.ToLower(currency)]
+// zeroDecimalCurrencies holds ISO 4217 codes whose smallest unit equals
+// the major unit (no fractional part). Gumroad stores these as whole
+// units in the `price` field rather than minor units like USD cents.
+var zeroDecimalCurrencies = map[string]struct{}{
+	"bif": {}, "clp": {}, "djf": {}, "gnf": {}, "jpy": {},
+	"kmf": {}, "krw": {}, "mga": {}, "pyg": {}, "rwf": {},
+	"ugx": {}, "vnd": {}, "vuv": {}, "xaf": {}, "xof": {}, "xpf": {},
+}
+
+func formatPrice(amount int, currency string) string {
+	code := strings.ToLower(currency)
+	symbol, ok := currencySymbols[code]
 	if !ok {
 		symbol = strings.ToUpper(currency) + " "
 	}
-	if cents%100 == 0 {
-		return fmt.Sprintf("%s%d", symbol, cents/100)
+	if _, zeroDecimal := zeroDecimalCurrencies[code]; zeroDecimal {
+		return fmt.Sprintf("%s%d", symbol, amount)
 	}
-	return fmt.Sprintf("%s%d.%02d", symbol, cents/100, cents%100)
+	if amount%100 == 0 {
+		return fmt.Sprintf("%s%d", symbol, amount/100)
+	}
+	return fmt.Sprintf("%s%d.%02d", symbol, amount/100, amount%100)
 }
 
 func writeFile(path, body string, overwrite bool) error {
