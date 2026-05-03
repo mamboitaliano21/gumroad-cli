@@ -99,7 +99,7 @@ Product identity:
 - ` + "`{{product.name}}`" + ` — e.g. ` + "`Beautiful films widget`" + `
 - ` + "`{{product.description}}`" + ` — rich-text description as HTML (sanitized server-side; prefer this over ad-hoc body copy, but mind the ` + "`mailto:`" + ` gotcha above)
 - ` + "`{{product.url}}`" + ` — product page URL, e.g. ` + "`https://seller.gumroad.com/l/abc`" + `
-- ` + "`{{product.checkout_url}}`" + ` — same URL with ` + "`?wanted=true`" + ` appended (instant checkout)
+- ` + "`{{product.checkout_url}}`" + ` — direct checkout page URL (` + "`gumroad.com/checkout?product=<perm>`" + `), bypasses the product page
 
 Pricing:
 
@@ -122,7 +122,7 @@ Variants / pricing tiers:
 - ` + "`{{product.variants[N].name}}`" + ` — Nth variant's name, e.g. ` + "`MacWhisper Pro`" + `
 - ` + "`{{product.variants[N].price}}`" + ` — Nth variant's full price (base + price_difference), formatted with currency, e.g. ` + "`€64`" + `
 - ` + "`{{product.variants[N].description}}`" + ` — Nth variant's description, e.g. ` + "`1 license, personal use`" + `
-- ` + "`{{product.variants[N].checkout_url}}`" + ` — same as ` + "`{{product.checkout_url}}`" + ` but pre-selects the Nth tier (` + "`?wanted=true&option=<external_id>`" + `). Use this on per-tier CTAs so the buyer lands on the right tier — bare ` + "`{{product.checkout_url}}`" + ` defaults to variant 0, which on a Pay-what-you-want / Free tier silently routes paid-tier CTAs to a $0 checkout.
+- ` + "`{{product.variants[N].checkout_url}}`" + ` — direct checkout URL with the Nth tier pre-selected (` + "`gumroad.com/checkout?product=<perm>&option=<external_id>`" + `). Use this on per-tier CTAs — bare ` + "`{{product.checkout_url}}`" + ` lets the checkout page default the tier, which on a tiered product with a Free/PWYW tier first silently routes paid-tier CTAs to a $0 checkout.
 
 Seller:
 
