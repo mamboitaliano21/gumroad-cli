@@ -156,7 +156,7 @@ func TestInit_WritesTemplateAndPromptingGuide(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(prevDir) })
 
 	cmd := newInitCmd()
-	cmd.SetArgs([]string{"--template", "brutalist"})
+	cmd.SetArgs(nil)
 	_, _ = testutil.CaptureOutput(func() {
 		if err := cmd.Execute(); err != nil {
 			t.Fatalf("execute: %v", err)
@@ -167,8 +167,13 @@ func TestInit_WritesTemplateAndPromptingGuide(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected gumroad-page.html written: %v", err)
 	}
-	if !strings.Contains(string(pageBody), "gumroad-button") {
-		t.Fatalf("expected brutalist template to include the gumroad-button widget; got: %s", pageBody)
+	for _, want := range []string{"{{product.checkout_url}}", "{{product.name}}", "{{product.price}}"} {
+		if !strings.Contains(string(pageBody), want) {
+			t.Fatalf("expected starter to include %q; got: %s", want, pageBody)
+		}
+	}
+	if strings.Contains(string(pageBody), "gumroad-button") {
+		t.Fatalf("starter must not use the gumroad-button widget; got: %s", pageBody)
 	}
 
 	guideBody, err := os.ReadFile(filepath.Join(dir, "CLAUDE.md"))
@@ -199,7 +204,7 @@ func TestInit_AppendsCLAUDEWhenAlreadyPresent(t *testing.T) {
 	}
 
 	cmd := newInitCmd()
-	cmd.SetArgs([]string{"--template", "brutalist"})
+	cmd.SetArgs(nil)
 	_, _ = testutil.CaptureOutput(func() {
 		if err := cmd.Execute(); err != nil {
 			t.Fatalf("execute: %v", err)
@@ -212,19 +217,6 @@ func TestInit_AppendsCLAUDEWhenAlreadyPresent(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "Designing Gumroad Pages") {
 		t.Fatalf("expected guide appended; got: %s", body)
-	}
-}
-
-func TestPickTemplate_Defaults(t *testing.T) {
-	got, err := pickTemplate("")
-	if err != nil || !strings.Contains(got, "gumroad-button") {
-		t.Fatalf("expected default brutalist template, got err=%v body contains gumroad-button=%v", err, strings.Contains(got, "gumroad-button"))
-	}
-}
-
-func TestPickTemplate_Unknown(t *testing.T) {
-	if _, err := pickTemplate("bogus"); err == nil {
-		t.Fatalf("expected error for unknown template")
 	}
 }
 
@@ -246,9 +238,14 @@ func TestRenderSidebar_WithErrors(t *testing.T) {
 }
 
 func TestPromptingGuide_ContainsSafetyKeywords(t *testing.T) {
-	for _, want := range []string{"gumroad-button", "gumroad-product-embed", "data-gumroad-overlay-checkout", "Banned"} {
+	for _, want := range []string{"{{product.checkout_url}}", "gumroad-product-embed", "Sanitizer gotchas", "Banned"} {
 		if !strings.Contains(PromptingGuide, want) {
 			t.Fatalf("PromptingGuide missing required term %q", want)
+		}
+	}
+	for _, banned := range []string{"gumroad-button", "data-gumroad-overlay-checkout"} {
+		if strings.Contains(PromptingGuide, banned) {
+			t.Fatalf("PromptingGuide must not recommend %q (logo-injecting widget)", banned)
 		}
 	}
 }
@@ -478,18 +475,6 @@ func TestUpdate_TogglePublish(t *testing.T) {
 		_ = cmd.Execute()
 	}); observedPublish != "true" {
 		t.Fatalf("expected published=true, got %q", observedPublish)
-	}
-}
-
-func TestPickTemplate_AllVariants(t *testing.T) {
-	for _, name := range []string{"hero", "profile"} {
-		got, err := pickTemplate(name)
-		if err != nil {
-			t.Fatalf("template %s: %v", name, err)
-		}
-		if got == "" {
-			t.Fatalf("template %s: empty body", name)
-		}
 	}
 }
 
@@ -1073,7 +1058,7 @@ func TestInit_FailsWithoutForceWhenFileExists(t *testing.T) {
 	}
 
 	cmd := newInitCmd()
-	cmd.SetArgs([]string{"--template", "brutalist"})
+	cmd.SetArgs(nil)
 	_, _ = testutil.CaptureOutput(func() {
 		if err := cmd.Execute(); err == nil {
 			t.Fatal("expected error without --force")
@@ -1097,7 +1082,7 @@ func TestInit_ForceOverwritesExistingFile(t *testing.T) {
 	}
 
 	cmd := newInitCmd()
-	cmd.SetArgs([]string{"--template", "hero", "--force"})
+	cmd.SetArgs([]string{"--force"})
 	_, _ = testutil.CaptureOutput(func() {
 		if err := cmd.Execute(); err != nil {
 			t.Fatalf("execute: %v", err)
@@ -1105,22 +1090,7 @@ func TestInit_ForceOverwritesExistingFile(t *testing.T) {
 	})
 
 	body, _ := os.ReadFile(filepath.Join(dir, "gumroad-page.html"))
-	if !strings.Contains(string(body), "A simple hero page") {
-		t.Fatalf("expected hero template body, got %q", body)
+	if !strings.Contains(string(body), "{{product.name}}") {
+		t.Fatalf("expected starter body with token, got %q", body)
 	}
-}
-
-func TestInit_RejectsUnknownTemplate(t *testing.T) {
-	dir := t.TempDir()
-	prevDir, _ := os.Getwd()
-	_ = os.Chdir(dir)
-	t.Cleanup(func() { _ = os.Chdir(prevDir) })
-
-	cmd := newInitCmd()
-	cmd.SetArgs([]string{"--template", "bogus"})
-	_, _ = testutil.CaptureOutput(func() {
-		if err := cmd.Execute(); err == nil {
-			t.Fatal("expected error for unknown template")
-		}
-	})
 }

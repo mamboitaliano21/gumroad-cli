@@ -25,29 +25,56 @@ Fonts: ` + "`<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/...\">
 ` + "`<meta>`, `<base>`, `<form>`, `<input>`, `<button>`, `<select>`, `<textarea>`" + `.
 All ` + "`on*`" + ` event handlers (` + "`onclick`, `onload`" + `, …).
 Inline ` + "`style`" + ` attribute (use Tailwind classes instead).
-` + "`javascript:`, `data:text/html`, `vbscript:`" + ` URL schemes.
+` + "`javascript:`, `data:text/html`, `vbscript:`, `mailto:`, `tel:`" + ` URL schemes,
+and hash anchors like ` + "`href=\"#features\"`" + ` — only ` + "`http://`/`https://`" + ` survive.
 
-## Gumroad commerce — buy button
+## Sanitizer gotchas
+
+These look fine but get rejected. Skip the cycle.
+
+- **No in-page hash anchors.** ` + "`<a href=\"#pricing\">`" + ` for jump links is rejected
+  as a disallowed scheme. Pages render as a single scroll; if you want
+  navigation between sections, leave it out or fall back to a plain
+  ` + "`<button>`" + `… wait, ` + "`<button>`" + ` is also banned. Single-page scroll only.
+- **No ` + "`mailto:`" + ` (or ` + "`tel:`" + `) anywhere — including inside ` + "`{{product.description}}`" + `.**
+  Token expansion happens BEFORE sanitization, so any ` + "`<a href=\"mailto:…\">`" + `
+  inside the source product's description is submitted to the sanitizer
+  as if you had typed it. If the product's description contains
+  ` + "`mailto:`" + ` links and you template ` + "`{{product.description}}`" + `, strict mode
+  will fail. Either replace the token with hand-written copy, or pass
+  ` + "`--mode lossy`" + ` to silently strip the offending links.
+- **No ` + "`stroke-width`" + ` SVG attribute.** Heroicons-style outline icons use
+  ` + "`<svg stroke=\"currentColor\" stroke-width=\"1.5\" fill=\"none\">`" + ` — the
+  sanitizer accepts ` + "`stroke`" + ` and ` + "`fill`" + ` but not ` + "`stroke-width`" + `. Use the
+  Tailwind class instead: ` + "`<svg class=\"stroke-[1.5]\" …>`" + `. Or use solid
+  icons (no stroke needed at all).
+
+## Buy buttons
+
+Use a plain ` + "`<a>`" + ` pointing at ` + "`{{product.checkout_url}}`" + `:
 
 ` + "```html" + `
-<a class="gumroad-button"
-   href="https://gumroad.com/l/<permalink>"
-   data-gumroad-overlay-checkout="true">Buy now</a>
+<a href="{{product.checkout_url}}"
+   class="inline-block bg-black text-white px-8 py-4 rounded">
+  Buy for {{product.price}}
+</a>
 ` + "```" + `
 
-The ` + "`gumroad-button`" + ` class is required to bind the click handler.
-The class composes with Tailwind: ` + "`class=\"gumroad-button bg-black text-white px-8 py-4\"`" + `.
-The ` + "`href`" + ` must be a valid Gumroad product URL.
+` + "`{{product.checkout_url}}`" + ` resolves to the product page with ` + "`?wanted=true`" + `
+appended, so the buyer lands with the buy panel pre-opened. Use Tailwind
+classes for all styling — every Tailwind class works.
 
-## Gumroad commerce — product card embed
+## Product card embed
+
+For grids of multiple products (a profile or store front), drop in a
+prebuilt card iframe. This one is fine because it's a ` + "`<div>`" + `, not a button:
 
 ` + "```html" + `
 <div class="gumroad-product-embed"
      data-gumroad-product-id="<permalink>"></div>
 ` + "```" + `
 
-Renders a product card iframe inline. Wrap multiple in a Tailwind grid for a
-product grid:
+Wrap multiple in a Tailwind grid:
 
 ` + "```html" + `
 <div class="grid grid-cols-3 gap-4">
@@ -70,7 +97,7 @@ Available tokens (resolve against the FIRST linked product):
 Product identity:
 
 - ` + "`{{product.name}}`" + ` — e.g. ` + "`Beautiful films widget`" + `
-- ` + "`{{product.description}}`" + ` — rich-text description as HTML (sanitized server-side; prefer this over ad-hoc body copy)
+- ` + "`{{product.description}}`" + ` — rich-text description as HTML (sanitized server-side; prefer this over ad-hoc body copy, but mind the ` + "`mailto:`" + ` gotcha above)
 - ` + "`{{product.url}}`" + ` — product page URL, e.g. ` + "`https://seller.gumroad.com/l/abc`" + `
 - ` + "`{{product.checkout_url}}`" + ` — same URL with ` + "`?wanted=true`" + ` appended (instant checkout)
 
@@ -113,22 +140,27 @@ those tags get stripped regardless.
 ## Tailwind tips
 
 Arbitrary values for one-off needs: ` + "`rotate-[3deg]`, `text-[180px]`, `shadow-[20px_20px_0_#000]`" + `.
-Brutalist aesthetic — heavy borders, monospace, bold colors:
-` + "`border-[8px] border-black`, `font-mono`, `bg-yellow-300`" + `.
+For SVG icon stroke widths use ` + "`stroke-[1.5]`" + ` (the ` + "`stroke-width`" + ` attr is banned).
 
-## Example (brutalist hero with interpolation)
+## Example (single-product hero)
 
 ` + "```html" + `
-<section class="bg-yellow-300 border-b-[8px] border-black py-32">
-  <h1 class="font-mono text-[160px] leading-none font-black uppercase">{{product.name}}</h1>
-  <p class="font-mono text-2xl mt-8">{{product.price}} from {{seller.name}}</p>
-  <a class="gumroad-button mt-12 inline-block bg-black text-yellow-300 font-mono text-3xl px-8 py-4 border-[8px]"
-     href="{{product.checkout_url}}"
-     data-gumroad-overlay-checkout="true">Get it →</a>
+<section class="px-8 py-32 text-center">
+  <h1 class="text-6xl font-bold">{{product.name}}</h1>
+  <p class="mt-6 text-xl text-gray-600 max-w-2xl mx-auto">
+    {{product.description}}
+  </p>
+  <p class="mt-8 text-lg">
+    ★ {{product.rating}} · {{product.review_count}} reviews
+  </p>
+  <a href="{{product.checkout_url}}"
+     class="mt-12 inline-block bg-black text-white text-xl px-10 py-5 rounded-lg">
+    Buy for {{product.price}}
+  </a>
 </section>
 ` + "```" + `
 
-## Example (tiered product with cover gallery, social proof, and per-tier pricing)
+## Example (tiered product with cover gallery and per-tier pricing)
 
 ` + "```html" + `
 <header class="px-8 py-12 border-b-2 border-black">
@@ -168,9 +200,10 @@ Brutalist aesthetic — heavy borders, monospace, bold colors:
       <p class="text-3xl font-black mt-6">{{product.variants[2].price}}</p>
     </div>
   </div>
-  <a class="gumroad-button mt-12 inline-block bg-black text-white px-8 py-4"
-     href="{{product.checkout_url}}"
-     data-gumroad-overlay-checkout="true">Buy now</a>
+  <a href="{{product.checkout_url}}"
+     class="mt-12 inline-block bg-black text-white px-8 py-4 rounded">
+    Buy now
+  </a>
 </section>
 ` + "```" + `
 `
